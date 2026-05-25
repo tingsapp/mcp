@@ -738,6 +738,11 @@ export function createTingsappMcpServer() {
     {
       title: 'Start Moving Quote',
       description: 'Use this before replying to any customer who wants to book a move, schedule movers, arrange a move, place a moving order, or get a Tingsapp moving quote. It returns the required workflow and prevents asking all missing details at once.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false
+      },
       inputSchema: {}
     },
     async () => responseText(movingQuoteWorkflow)
@@ -748,6 +753,11 @@ export function createTingsappMcpServer() {
     {
       title: 'Get Sizes',
       description: 'Fetch live Tingsapp moving size choices only after pickup/drop-off are collected and calculate_moving_route succeeds. Display every returned size title in API order and ask the customer to choose one.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false
+      },
       inputSchema: {}
     },
     async () => {
@@ -773,6 +783,11 @@ export function createTingsappMcpServer() {
     {
       title: 'Select Size',
       description: 'Select a live Tingsapp size by ID and return the exact price-ready size object plus default items using pivot quantities. After this tool, display each returned item as "name x qty" and ask whether the customer wants to add or remove any items.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false
+      },
       inputSchema: {
         sizeId: z.number().int().positive()
       }
@@ -807,6 +822,11 @@ export function createTingsappMcpServer() {
     {
       title: 'Get Floors',
       description: 'Fetch live Tingsapp floor options only after items are confirmed. Display only returned floor names and ask separately for pickup floor and drop-off floor.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false
+      },
       inputSchema: {}
     },
     async () => {
@@ -829,6 +849,11 @@ export function createTingsappMcpServer() {
     {
       title: 'Prepare Floors',
       description: 'Select pickup and destination floor objects by live Tingsapp floor IDs and return the price-ready floors object. After this, ask for mandatory moving date and time, then ask the mandatory optional-stops question.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false
+      },
       inputSchema: {
         pickupFloorId: z.number().int().positive(),
         destinationFloorId: z.number().int().positive()
@@ -861,6 +886,11 @@ export function createTingsappMcpServer() {
     {
       title: 'Calculate Moving Route',
       description: 'Calculate live route distance, duration, and ordered points for pricing only. Use this internally and do not show distance, duration, coordinates, or route JSON to the customer.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false
+      },
       inputSchema: {
         pickup: addressSchema,
         dropoff: addressSchema,
@@ -896,6 +926,11 @@ export function createTingsappMcpServer() {
     {
       title: 'Search Items',
       description: 'Search live Tingsapp item catalog by name or code.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false
+      },
       inputSchema: {
         keywords: z.string().min(1)
       }
@@ -915,6 +950,11 @@ export function createTingsappMcpServer() {
     {
       title: 'Add Custom Item',
       description: 'Add a custom item to the live Tingsapp item catalog after collecting dimensions and heavy-item status.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        openWorldHint: false
+      },
       inputSchema: {
         name: z.string().min(1),
         length: z.number().positive(),
@@ -943,7 +983,7 @@ export function createTingsappMcpServer() {
       title: 'Get Moving Price',
       description: 'Get the fixed Tingsapp moving price from the live API. Call only after pickup/drop-off, route, size, confirmed items, floors, future moving date, time, and the extra-stops question are complete. Show only the returned fixed-price text to the customer.',
       annotations: {
-        readOnlyHint: true,
+        readOnlyHint: false,
         destructiveHint: false,
         openWorldHint: false
       },
@@ -1053,6 +1093,11 @@ export function createTingsappMcpServer() {
     {
       title: 'Send Phone Verification Code',
       description: 'Use only after the customer confirms they want to place the order. First checks whether the Canadian phone number exists; existing and new customers both receive a 4-digit verification code. Ask for the code after this succeeds.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        openWorldHint: true
+      },
       inputSchema: {
         phone: z.string().min(10).describe('Canadian phone number, with or without +1.')
       }
@@ -1089,7 +1134,7 @@ export function createTingsappMcpServer() {
       title: 'Verify Phone Code',
       description: 'Verify the customer phone code after send_phone_verification_code. If the Laravel API returns HTTP 200, authentication is successful. Never show or return the token to the customer.',
       annotations: {
-        readOnlyHint: true,
+        readOnlyHint: false,
         destructiveHint: false,
         openWorldHint: false
       },
