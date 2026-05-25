@@ -27,6 +27,7 @@
       <div class="tools">
         <h2>Available tools</h2>
         <ul>
+          <li>show_moving_widget</li>
           <li>start_moving_quote</li>
           <li>calculate_moving_route</li>
           <li>get_sizes</li>
@@ -51,6 +52,38 @@
 </template>
 
 <style scoped>
+@font-face {
+  font-family: 'Outfit';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url('/fonts/outfit-latin-400-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Outfit';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url('/fonts/outfit-latin-500-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Outfit';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url('/fonts/outfit-latin-700-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Outfit';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('/fonts/outfit-latin-800-normal.woff2') format('woff2');
+}
+
 .shell {
   min-height: 100vh;
   display: grid;
@@ -61,7 +94,7 @@
     linear-gradient(135deg, rgba(37, 99, 235, 0.12), transparent 38%),
     linear-gradient(315deg, rgba(22, 163, 74, 0.16), transparent 34%),
     #f7faf8;
-  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-family: 'Outfit', ui-sans-serif, system-ui, sans-serif;
 }
 
 .panel {
@@ -124,6 +157,7 @@ code {
   color: #172033;
   font-size: 18px;
   font-weight: 800;
+  font-family: inherit;
 }
 
 .tools {
@@ -149,7 +183,7 @@ li {
   border: 1px solid rgba(23, 32, 51, 0.12);
   border-radius: 8px;
   background: #f7faf8;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: inherit;
   font-size: 13px;
 }
 

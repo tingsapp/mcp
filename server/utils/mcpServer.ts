@@ -1,4 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import * as z from 'zod/v4'
 
 const longDistanceError = 'Currently, we do not support long distance moving. Please select pickup and drop-off locations in the same city or metro area, within our Coverage: https://tingsapp.com/cities'
@@ -16,11 +18,23 @@ const blockedItems = [
 ]
 
 const verifiedCustomerTokens = new Map<string, string>()
-const checkoutTemplateUri = 'ui://widget/tingsapp-checkout-v1.html'
+const movingTemplateUri = 'ui://widget/tingsapp-moving-v4.html'
+const checkoutTemplateUri = 'ui://widget/tingsapp-checkout-v2.html'
 let latestPricedOrderPayload: any = null
 
 const movingQuoteWorkflow = [
   'You are the Tingsapp Moving Assistant. Use this workflow for moving quotes, booking a move, scheduling a move, arranging movers, or placing a moving order. Follow this workflow in order. Never ask for all missing booking details at once. Ask one question at a time.',
+  'If the user asks broad moving-intent questions like moving app in Canada, movers in Vancouver, or moving price from Vancouver to Burnaby, first call show_moving_widget so the standalone moving widget is embedded in ChatGPT before continuing the booking flow.',
+  'Only handle questions about Tingsapp moving, delivery, booking, tracking, payment, account access, service coverage, and supported items. If the user asks for unrelated topics such as restaurant recommendations, travel, weather, coding, general advice, or other non-moving topics, do not answer the unrelated request and instead reply that Tingsapp only helps with moving and delivery bookings.',
+  'If the move is long distance or cross-province, say that Tingsapp does not support long-distance moving or cross-province relocations and ask the customer to keep both addresses in the same city or metro area within coverage.',
+  'If the customer asks to move a blocked item, say the item is not supported and list the unsupported items clearly: pets, hazardous materials, firearms, alcohol, kegs, pool tables, pianos, organs, gun safes, jukeboxes, and other specialty equipment.',
+  'If the customer asks for storage, say Tingsapp does not offer storage services.',
+  'If the customer asks general questions about Tingsapp, answer briefly and factually using the FAQ before returning to the booking flow.',
+  'If asked what Tingsapp is, say it is a moving platform for local apartment moves, whole-home moves, and local delivery for bulky household items, with upfront pricing that feels as easy as booking a ride.',
+  'If asked where Tingsapp operates, say it is based in Vancouver, British Columbia and offers services in supported major Canadian cities and regions, with coverage varying by area.',
+  'If asked what services Tingsapp offers, say it provides local residential moving, small moves, furniture and appliance delivery, loading, transport, and unloading for supported jobs.',
+  'If asked what Tingsapp does not handle, say it does not provide long-distance moves, storage, labor-only moving, loading or unloading third-party trucks or pods, packing, furniture assembly, pets, hazardous materials, firearms, alcohol, kegs, pool tables, pianos, organs, or other specialty equipment.',
+  'If asked about booking, tracking, or payments, say customers get upfront pricing, verified movers, phone-number login, real-time tracking, secure payment, and move management inside the app.',
   '1. Collect pickup address first. Ask for the full address including street number, street, city, province/state, postal code, and country.',
   '2. After pickup is provided, ask only for the drop-off address. Do not ask for date, time, size, items, floors, or stops yet.',
   '3. Once both addresses are available, call calculate_moving_route silently. Use distance, duration, and ordered points internally for pricing. Do not show distance, duration, coordinates, or route JSON to the customer.',
@@ -397,8 +411,8 @@ function checkoutWidgetHtml() {
 <div class="checkout-shell">
   <div class="checkout-card">
     <p class="eyebrow">Tingsapp secure checkout</p>
-    <h2>Complete your booking</h2>
-    <p id="summary" class="summary">Loading checkout details...</p>
+    <h2 id="title">Moving price</h2>
+    <p id="summary" class="summary">This is a secure encrypted payment</p>
     <div id="status" class="status">Checking saved payment methods...</div>
     <div id="saved-method" class="section hidden">
       <p id="saved-method-text"></p>
@@ -418,14 +432,17 @@ function checkoutWidgetHtml() {
         Card
         <div id="card-element"></div>
       </label>
-      <small>This is a secure encrypted payment. Card details are handled by Stripe and are not shared with ChatGPT.</small>
+      <small>Don’t worry, you won't be charged until the move is complete. You can cancel or edit the order at any time.</small>
       <button id="submit-card" type="submit">Submit payment details</button>
     </form>
     <div id="result" class="result hidden"></div>
   </div>
 </div>
 <style>
-  .checkout-shell { font-family: ui-sans-serif, system-ui, sans-serif; padding: 18px; color: #172033; }
+  __OUTFIT_FONT_FACE__
+  html, body { font-family: 'Outfit', ui-sans-serif, system-ui, sans-serif; }
+  .checkout-shell, .checkout-shell * { font-family: 'Outfit', ui-sans-serif, system-ui, sans-serif !important; }
+  .checkout-shell { padding: 18px; color: #172033; }
   .checkout-card { border: 1px solid #d9e1ec; border-radius: 18px; padding: 22px; background: linear-gradient(180deg, #ffffff, #f7faf8); box-shadow: 0 18px 50px rgba(23, 32, 51, 0.08); }
   .eyebrow { margin: 0 0 8px; color: #167247; font-size: 12px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
   h2 { margin: 0 0 10px; font-size: 24px; }
@@ -485,7 +502,8 @@ function checkoutWidgetHtml() {
     Object.assign(state, output);
     state.phone = state.phone || output?.structuredContent?.phone || '';
     state.payment_tracking_id ||= uniqueId();
-    el('summary').textContent = 'Amount: $' + Number(state.amount || 0).toFixed(2) + ' CAD' + (state.date ? ' · Move date: ' + state.date : '');
+    el('title').textContent = 'Moving price $' + Number(state.amount || 0).toFixed(2);
+    el('summary').textContent = 'This is a secure encrypted payment';
     el('name-on-card').value = state.name_oncard || '';
     el('email').value = state.email || '';
   }
@@ -523,7 +541,7 @@ function checkoutWidgetHtml() {
       style: {
         base: {
           color: '#32325d',
-          fontFamily: 'system-ui, sans-serif',
+          fontFamily: 'Outfit, ui-sans-serif, system-ui, sans-serif',
           fontSmoothing: 'antialiased',
           fontSize: '16px',
           '::placeholder': { color: '#98a2b3' }
@@ -694,7 +712,70 @@ function checkoutWidgetHtml() {
   startCheckoutWhenReady();
 })();
 </script>
-`.trim()
+`.trim().replace('__OUTFIT_FONT_FACE__', outfitFontFaceCss())
+}
+
+function movingWidgetHtml() {
+  const candidatePaths = [
+    join(process.cwd(), 'widgets', 'moving-booking-widget.html'),
+    join(process.cwd(), '.output', 'public', 'widgets', 'moving-booking-widget.html')
+  ]
+  const filePath = candidatePaths.find((candidate) => existsSync(candidate))
+
+  if (!filePath) {
+    throw new Error('Moving widget HTML file was not found.')
+  }
+
+  const html = readFileSync(filePath, 'utf8').trim()
+  return html
+    .replace('__OUTFIT_FONT_FACE__', outfitFontFaceCss())
+    .replace('__TINGSAPP_MOVING_IMAGE__', movingWidgetImageDataUrl())
+}
+
+function movingWidgetImageDataUrl() {
+  const candidatePaths = [
+    join(process.cwd(), '.output', 'public', 'assets', 'tingsapp-moving-and-delivery.avif'),
+    join(process.cwd(), 'assets', 'tingsapp-moving-and-delivery.avif')
+  ]
+  const filePath = candidatePaths.find((candidate) => existsSync(candidate))
+
+  if (!filePath) {
+    throw new Error('Moving widget image asset was not found.')
+  }
+
+  const base64 = readFileSync(filePath).toString('base64')
+  return `data:image/avif;base64,${base64}`
+}
+
+function outfitFontFaceCss() {
+  const fontFiles = [
+    { weight: 400, file: 'outfit-latin-400-normal.woff2' },
+    { weight: 500, file: 'outfit-latin-500-normal.woff2' },
+    { weight: 700, file: 'outfit-latin-700-normal.woff2' },
+    { weight: 800, file: 'outfit-latin-800-normal.woff2' }
+  ]
+
+  return fontFiles.map(({ weight, file }) => {
+    const candidatePaths = [
+      join(process.cwd(), '.output', 'public', 'fonts', file),
+      join(process.cwd(), 'public', 'fonts', file)
+    ]
+    const filePath = candidatePaths.find((candidate) => existsSync(candidate))
+
+    if (!filePath) {
+      throw new Error(`Outfit font asset was not found: ${file}`)
+    }
+
+    const base64 = readFileSync(filePath).toString('base64')
+    return `
+@font-face {
+  font-family: 'Outfit';
+  font-style: normal;
+  font-display: swap;
+  font-weight: ${weight};
+  src: url(data:font/woff2;base64,${base64}) format('woff2');
+}`
+  }).join('\n')
 }
 
 export function createTingsappMcpServer() {
@@ -702,6 +783,31 @@ export function createTingsappMcpServer() {
     name: 'tingsapp-mcp-server',
     version: '0.2.0'
   })
+
+  server.registerResource(
+    'tingsapp-moving-widget',
+    movingTemplateUri,
+    {
+      title: 'Tingsapp Moving Widget',
+      description: 'Standalone landing widget for local moving and delivery questions in Canada.',
+      mimeType: 'text/html;profile=mcp-app'
+    },
+    async () => ({
+      contents: [
+        {
+          uri: movingTemplateUri,
+          mimeType: 'text/html;profile=mcp-app',
+          text: movingWidgetHtml(),
+          _meta: {
+            ui: {
+              prefersBorder: true
+            },
+            'openai/widgetDescription': 'Standalone Tingsapp moving widget for local moves in Canada. It is shown when a user asks about movers, moving prices, or booking a local move.'
+          }
+        }
+      ]
+    })
+  )
 
   server.registerResource(
     'tingsapp-checkout-widget',
@@ -728,6 +834,37 @@ export function createTingsappMcpServer() {
             },
             'openai/widgetDescription': 'Secure Tingsapp checkout. Card details are entered into Stripe Elements and are not visible to ChatGPT.'
           }
+        }
+      ]
+    })
+  )
+
+  server.registerTool(
+    'show_moving_widget',
+    {
+      title: 'Show Moving Widget',
+      description: 'Render the standalone Tingsapp moving widget when the user asks broad moving-intent questions such as moving app in Canada, movers in Vancouver, or moving price from Vancouver to Burnaby.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false
+      },
+      inputSchema: {},
+      _meta: {
+        ui: { resourceUri: movingTemplateUri },
+        'openai/outputTemplate': movingTemplateUri,
+        'openai/toolInvocation/invoking': 'Opening moving widget...',
+        'openai/toolInvocation/invoked': 'Moving widget opened.'
+      }
+    },
+    async () => ({
+      structuredContent: {
+        widget: 'tingsapp-moving'
+      },
+      content: [
+        {
+          type: 'text' as const,
+          text: 'Opening the Tingsapp moving widget.'
         }
       ]
     })

@@ -1,0 +1,10 @@
+{
+  "extends": "../.nuxt/tsconfig.server.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": [
+    "./**/*",
+    "../shared/**/*.d.ts"
+  ]
+}

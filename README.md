@@ -11,6 +11,7 @@ Nuxt 3 service that exposes a Streamable HTTP MCP endpoint for a ChatGPT app or 
 
 ## Tools
 
+- `show_moving_widget` - render the standalone moving widget for broad moving-intent questions
 - `calculate_moving_route` - calculate live route distance, duration, and ordered points
 - `start_moving_quote` - return the required step-by-step moving quote workflow
 - `get_sizes` - fetch live moving sizes when size selection is needed
@@ -67,4 +68,4 @@ npm run start
 
 ## Current Scope
 
-This project uses live Tingsapp API data only when each booking step needs it. The current flow supports route calculation, size selection, item search/custom items, floor selection, and fixed-price calculation.
+This project uses live Tingsapp API data only when each booking step needs it. The current flow supports route calculation, size selection, item search/custom items, floor selection, fixed-price calculation, and a standalone moving widget for broad moving-intent prompts.
