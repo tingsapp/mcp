@@ -6,5 +6,11 @@ declare const useRuntimeConfig: () => {
 
 export default defineEventHandler(() => {
   const config = useRuntimeConfig()
-  return config.openaiAppsChallengeToken || ''
+  const token = (config.openaiAppsChallengeToken || '').trim()
+
+  return new Response(token, {
+    headers: {
+      'content-type': 'text/plain; charset=utf-8'
+    }
+  })
 })
