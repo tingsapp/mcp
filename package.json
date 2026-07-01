@@ -3,10 +3,12 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "build": "nuxt build",
-    "dev": "nuxt dev",
+    "build": "node scripts/sync-moving-widget.mjs && nuxt build",
+    "dev": "node scripts/dev.mjs",
+    "prebuild": "node scripts/sync-moving-widget.mjs",
     "generate": "nuxt generate",
     "preview": "nuxt preview",
+    "prepreview": "node scripts/sync-moving-widget.mjs",
     "postinstall": "nuxt prepare",
     "start": "node .output/server/index.mjs"
   },

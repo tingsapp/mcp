@@ -9,7 +9,6 @@
 
       :root {
         --ink: #0f172a;
-        --slate-500: #64748b;
         --slate-900: #0f172a;
       }
 
@@ -21,12 +20,13 @@
       body {
         margin: 0;
         min-height: 100%;
+        overflow: hidden;
         background: #fff;
       }
 
       body {
         color: var(--ink);
-        font-family: Outfit, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-family: Outfit, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       }
 
       .widget {
@@ -34,26 +34,29 @@
         max-width: 1600px;
         margin: 0 auto;
         background: #fff;
+        overflow: hidden;
       }
 
       .layout {
-        display: flex !important;
-        flex-direction: row !important;
-        flex-wrap: nowrap !important;
+        display: flex;
+        flex-direction: row;
+        flex-wrap: nowrap;
         align-items: stretch;
         min-height: min(100svh, 900px);
+        max-height: 100svh;
         overflow: hidden;
+        isolation: isolate;
         background: #fff;
       }
 
       .copy {
-        flex: 0 0 40%;
-        min-width: 0;
         position: relative;
         z-index: 2;
+        flex: 0 0 40%;
+        min-width: 0;
         display: flex;
         align-items: center;
-        padding: 32px clamp(18px, 4vw, 72px);
+        padding: 0 clamp(18px, 4vw, 72px) 0 clamp(72px, 8vw, 132px);
         background: #fff;
       }
 
@@ -65,70 +68,23 @@
 
       h1 {
         margin: 0;
-        font-size: clamp(40px, 4.5vw, 78px);
+        font-size: clamp(48px, 5.5vw, 90px);
         line-height: 0.96;
         letter-spacing: -0.03em;
+        font-weight: 800;
       }
 
-      .subtitle {
-        margin: 18px 0 0;
-        color: var(--slate-500);
-        font-size: clamp(15px, 1.1vw, 18px);
-        line-height: 1.55;
+      .title-line {
+        display: block;
         white-space: nowrap;
-        letter-spacing: 0.01em;
-      }
-
-      .address-row {
-        display: flex;
-        flex-wrap: nowrap;
-        margin-top: 22px;
-        width: calc(100% + 56px);
-        margin-right: -56px;
-        overflow: hidden;
-        border: 1px solid rgba(15, 23, 42, 0.12);
-        border-radius: 9999px;
-        background: #fff;
-        box-shadow: 0 1px 0 rgba(15, 23, 42, 0.02);
-      }
-
-      .address-input {
-        flex: 1 1 0;
-        min-width: 0;
-        height: 52px;
-        padding: 0 18px;
-        border: 0;
-        background: #fff;
-        color: var(--ink);
-        font: inherit;
-        font-size: 16px;
-        letter-spacing: 0.01em;
-        outline: none;
-      }
-
-      .address-input:first-child {
-        border-right: 1px solid rgba(15, 23, 42, 0.12);
-      }
-
-      .address-input::placeholder {
-        color: #94a3b8;
-      }
-
-      .address-input:focus {
-        background: #f8fafc;
-      }
-
-      .address-row:focus-within {
-        border-color: rgba(15, 23, 42, 0.28);
-        box-shadow: 0 0 0 4px rgba(15, 23, 42, 0.06);
       }
 
       .primary {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        margin-top: 34px;
-        min-height: 56px;
+        margin-top: 28px;
+        min-height: 60px;
         padding: 0 30px;
         border-radius: 999px;
         background: var(--slate-900);
@@ -137,70 +93,59 @@
         font-size: 16px;
         font-weight: 800;
         box-shadow: 0 16px 34px rgba(15, 23, 42, 0.16);
+        transition: background-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+      }
+
+      .primary:hover {
+        background: #fff;
+        color: #0f172a;
+        transform: translateY(1px);
+        box-shadow: 0 12px 24px rgba(15, 23, 42, 0.08);
       }
 
       .hero {
-        flex: 1 1 60%;
-        min-width: 0;
         position: relative;
         z-index: 1;
+        flex: 1 1 60%;
+        min-width: 0;
         background: #fff;
       }
 
       .hero img {
+        display: block;
         width: 100%;
         height: 100%;
-        display: block;
         object-fit: contain;
         object-position: right center;
       }
 
       @media (max-width: 1024px) {
         .copy {
-          flex-basis: 42%;
-          padding: 24px 18px;
+          flex-basis: 44%;
+          padding: 0 18px 0 clamp(44px, 6vw, 84px);
         }
 
         h1 {
-          font-size: clamp(30px, 4vw, 52px);
-          letter-spacing: -0.02em;
+          font-size: clamp(40px, 5vw, 78px);
         }
       }
 
       @media (max-width: 720px) {
         .layout {
-          min-height: 520px;
+          min-height: min(100svh, 900px);
         }
 
         .copy {
-          flex-basis: 44%;
-          padding: 18px 14px;
+          padding: 0 clamp(14px, 4vw, 28px) 0 clamp(28px, 6vw, 52px);
         }
 
         h1 {
-          font-size: clamp(22px, 6.4vw, 34px);
-        }
-
-        .subtitle {
-          margin-top: 12px;
-          font-size: 12px;
-        }
-
-        .address-row {
-          margin-top: 16px;
-          border-radius: 9999px;
-          width: calc(100% + 24px);
-          margin-right: -24px;
-        }
-
-        .address-input {
-          height: 44px;
-          padding: 0 12px;
-          font-size: 16px;
+          font-size: clamp(34px, 9vw, 76px);
+          line-height: 0.95;
         }
 
         .primary {
-          margin-top: 20px;
+          margin-top: 18px;
           min-height: 48px;
           padding: 0 18px;
           font-size: 13px;
@@ -214,18 +159,11 @@
         <div class="copy">
           <div class="copy-inner">
             <h1>
-              <span style="display: block">Book a move</span>
-              <span style="display: block; margin-left: 0.15em">just like a ride</span>
+              <span class="title-line">Book a move</span>
+              <span class="title-line" style="margin-left: 0.15em">just like a ride</span>
             </h1>
 
-            <p class="subtitle">Move anything, anywhere in Canada</p>
-
-            <div class="address-row" aria-label="Pickup and drop-off inputs">
-              <input class="address-input" type="text" placeholder="Pickup" aria-label="Pickup address" value="43 Powell St, Vancouver" />
-              <input class="address-input" type="text" placeholder="Drop-off" aria-label="Drop-off address" value="500 W 12th Ave, Vancouver" />
-            </div>
-
-            <a class="primary" href="https://tingsapp.com/order">See price</a>
+            <a class="primary" href="https://tingsapp.com/order">Book now</a>
           </div>
         </div>
 
