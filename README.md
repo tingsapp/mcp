@@ -44,7 +44,8 @@ cp .env.example .env
 
 Set `MCP_AUTH_TOKEN` if you want clients to send `Authorization: Bearer <token>`.
 
-Set `TINGSAPP_API_BASE_URL` to the Laravel API origin. The default is `https://api.tingsapp.com`.
+Set `TINGSAPP_API_BASE_URL` in `.env` to the Laravel API origin, for example `http://localhost:8000` in local development.
+If you want the phone-verification widget to talk to a public app origin, optionally set `NUXT_PUBLIC_APP_BASE_URL` to your ngrok URL. Otherwise local development uses `http://localhost:3000`.
 
 ## Development
 
