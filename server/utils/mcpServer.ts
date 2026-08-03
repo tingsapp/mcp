@@ -274,8 +274,8 @@ const movingQuoteWorkflow = [
   '8. Call get_floors immediately after items are confirmed and before date/time. Show all returned floor names in order, then ask separately for pickup floor and drop-off floor. Do not move to pricing until both floors are selected.',
   '9. After the customer selects both floors, call prepare_floors with the selected floor ids. Keep the returned pickup_floor object for pricing.',
   '10. Ask for moving date and time only after both floors are selected. Date is mandatory and must be in the future. Time is mandatory and must be between 08:00 and 18:00. Store as {date, time:{id,value,title}}.',
-  '11. Ask whether the customer has extra stops. This is optional, but the question is mandatory. If yes, collect each stop address, stop floor/stairs from the same floor list, and which items/quantities will be dropped off at that stop. Do not ask about picking up items at a stop. Stop items must be a subset of top-level items.',
-  '12. Before pricing, confirm pickup, drop-off, size, items, both floors, moving date/time, and stops if any. Pass the selected pickup floor as pickup_floor and the drop-off floor as destination_floor to get_moving_price; the tool converts the drop-off address into the first stop. Do not show service, distance, duration, or coordinates.',
+  '11. Ask whether the customer has extra stops. This is optional, but the question is mandatory. Treat the drop-off as stop 1, then append extra stops. Collect the floor/stairs and item quantities for every stop, including the drop-off. Every top-level item quantity must be allocated exactly once across all stops; no stop may be empty, and no quantity may be duplicated or omitted.',
+  '12. Before pricing, confirm pickup, drop-off, size, items, both floors, moving date/time, and stops if any. Pass the selected pickup floor as pickup_floor, the drop-off floor as destination_floor, and the items assigned to the drop-off as destination_items to get_moving_price; the tool converts the drop-off address into the first stop. Do not show service, distance, duration, or coordinates.',
   '13. Only after all required fields are complete, call get_moving_price immediately. Do not add any extra explanation, do not claim pricing is unavailable, and do not mention missing internal steps. Show only the fixed-price text returned by the tool and ask: "Do you want to continue?"',
   '14. If the customer says yes or continue after the fixed price, call create_order_draft. Do not ask for phone verification or payment details in ChatGPT.',
   '15. Show the draft order link returned by create_order_draft and ask the customer to open it on Tingsapp to complete the order.',
@@ -313,6 +313,7 @@ const floorSchema = z.object({
 
 const stopItemSchema = z.object({
   id: z.number(),
+  code: z.string().optional(),
   name: z.string(),
   qty: z.number().int().positive()
 }).passthrough()
@@ -535,6 +536,41 @@ function assertAllowedItems(items: Array<{ name: string }>) {
   if (blocked) {
     throw new Error(`We do not move ${blocked.name}.`)
   }
+}
+
+function validateStopItemAllocation(items: any[], stops: any[]) {
+  const required = new Map(items.map((item) => [String(item.id), Number(item.qty)]))
+  const allocated = new Map<string, number>()
+  const errors: string[] = []
+
+  stops.forEach((stop, stopIndex) => {
+    if (!Array.isArray(stop.items) || !stop.items.length) {
+      errors.push(`stops[${stopIndex}].items`)
+      return
+    }
+
+    for (const item of stop.items) {
+      const key = String(item.id)
+      if (!required.has(key)) {
+        errors.push(`stops[${stopIndex}].items[${key}] is not in the top-level item list`)
+        continue
+      }
+
+      const next = (allocated.get(key) || 0) + Number(item.qty)
+      if (next > required.get(key)!) {
+        errors.push(`stops[${stopIndex}].items[${key}] exceeds its requested quantity`)
+      }
+      allocated.set(key, next)
+    }
+  })
+
+  for (const [key, qty] of required) {
+    if ((allocated.get(key) || 0) !== qty) {
+      errors.push(`item ${key} must be allocated exactly ${qty} time(s) across stops`)
+    }
+  }
+
+  return errors
 }
 
 function findServiceForSize(size: { title?: string; code?: string }, services: any[]) {
@@ -998,7 +1034,7 @@ export function createTingsappMcpServer() {
     'get_moving_price',
     {
       title: 'Get Moving Price',
-      description: 'REQUIRED final live API call for pricing. Fetch the fixed Tingsapp price from the live API after every required route, size, item, floor, date/time, and stop value has been collected from tools. Never calculate, estimate, or invent a price.',
+      description: 'REQUIRED final live API call for pricing. Fetch the fixed Tingsapp price from the live API after every required route, size, item, floor, date/time, and stop value has been collected from tools. Pass destination_items for the drop-off stop. Every item quantity must be allocated exactly once across all stops. Never calculate, estimate, or invent a price.',
       annotations: {
         // This call fetches and formats the price; the cached payload is only for the next checkout step.
         readOnlyHint: true,
@@ -1010,6 +1046,7 @@ export function createTingsappMcpServer() {
         to: addressSchema,
         size: z.any(),
         items: z.array(itemSchema).min(1),
+        destination_items: z.array(itemSchema).min(1),
         pickup_floor: floorSchema,
         destination_floor: floorSchema,
         moving_date: movingDateSchema,
@@ -1044,7 +1081,7 @@ export function createTingsappMcpServer() {
 
         const destinationStop = {
           address: input.to,
-          items: input.items,
+          items: input.destination_items,
           sequence: 1,
           stair: input.destination_floor
         }
@@ -1055,6 +1092,10 @@ export function createTingsappMcpServer() {
             sequence: stop.sequence || index + 2
           }))
         ]
+        const allocationErrors = validateStopItemAllocation(input.items, priceStops)
+        if (allocationErrors.length) {
+          throw new Error(`Every item quantity must be assigned exactly once across all stops: ${allocationErrors.join('; ')}`)
+        }
 
         const payload = {
           distance: input.distance,
