@@ -20,7 +20,7 @@ const blockedItems = [
 const movingTemplateUri = 'ui://widget/tingsapp-moving-v4.html'
 const latestQuoteStorePath = join(process.cwd(), '.data', 'latest-priced-order.json')
 const pricedQuoteStore = new Map<string, any>()
-const pricedQuoteByPhoneStore = new Map<string, any>()
+let latestRouteContext: { pickup: any; dropoff: any; stops: any[]; createdAt: number } | null = null
 
 function readLatestPricedOrderPayload() {
   try {
@@ -252,6 +252,7 @@ function normalizePricedOrderPayload(payload: any, priceResponse: any, draft: an
 
 const movingQuoteWorkflow = [
   'You are the Tingsapp Moving Assistant. Use this workflow for moving quotes, booking a move, scheduling a move, arranging movers, or placing a moving order. Follow this workflow in order. Never ask for all missing booking details at once. Ask one question at a time.',
+  'HARD LIVE-DATA RULE: Never invent, estimate, remember, autocomplete, or manually provide any route, distance, duration, size, item, floor, stair, service, price, availability, draft URL, or other Tingsapp data. Every such value must come directly from the corresponding successful API-backed tool result in this conversation. If a required tool was not called or failed, stop and call it or report the live API issue; never continue with guessed data.',
   'If the user asks broad moving-intent questions like moving app in Canada, movers in Vancouver, or moving price from Vancouver to Burnaby, or types a short prompt such as "@Tingsapp moving app in Canada", first call show_moving_widget so the standalone moving widget is embedded in ChatGPT before continuing the booking flow.',
   'Only handle questions about Tingsapp moving, delivery, booking, tracking, payment, account access, service coverage, and supported items. If the user asks for unrelated topics such as restaurant recommendations, travel, weather, coding, general advice, or other non-moving topics, do not answer the unrelated request and instead reply that Tingsapp only helps with moving and delivery bookings.',
   'If the move is long distance or cross-province, say that Tingsapp does not support long-distance moving or cross-province relocations and ask the customer to keep both addresses in the same city or metro area within coverage.',
@@ -265,8 +266,8 @@ const movingQuoteWorkflow = [
   'If asked about booking, tracking, or payments, say customers get upfront pricing, verified movers, phone-number login, real-time tracking, secure payment, and move management inside the app.',
   '1. Collect pickup address first. Ask for the full address including street number, street, city, province/state, postal code, and country.',
   '2. After pickup is provided, ask only for the drop-off address. Do not ask for date, time, size, items, floors, or stops yet.',
-  '3. Once both addresses are available, call calculate_moving_route silently. Use distance, duration, and ordered points internally for pricing. Do not show distance, duration, coordinates, or route JSON to the customer.',
-  '4. Immediately after route calculation succeeds, call get_sizes. Show every returned moving size title in API order and ask the customer to choose one. Do not ask for date, time, floors, items, or stops before size selection.',
+  '3. Once both addresses are available, you MUST call calculate_moving_route. Never answer with size options before this tool returns successfully. Use distance, duration, and ordered points internally for pricing. Do not show distance, duration, coordinates, or route JSON to the customer.',
+  '4. Immediately after calculate_moving_route succeeds, you MUST call get_sizes. Never invent, remember, or manually provide size options. Show only the size titles returned by get_sizes in the exact API order. Do not ask for date, time, floors, items, or stops before size selection.',
   '5. After the customer selects a size, call select_size with the selected size id. Display every returned display_item line when items are not empty. Then ask exactly: "Would you like to add or remove any items?"',
   '6. If the customer adds an existing item, call search_items. If a match is selected, add it to the top-level items list using {id, code, name, qty}. If no item matches, ask for item name, length, width, height in inches, and whether it is heavy or difficult to handle, then call add_custom_item.',
   '7. If the customer removes or changes quantities, update the top-level items list. Never exceed or invent quantities. If the final items list is empty, ask the customer to add at least one item.',
@@ -731,7 +732,7 @@ export function createTingsappMcpServer() {
     'get_sizes',
     {
       title: 'Get Sizes',
-      description: 'Fetch live Tingsapp moving size choices only after pickup/drop-off are collected and calculate_moving_route succeeds. Display every returned size title in API order and ask the customer to choose one.',
+      description: 'REQUIRED after a successful calculate_moving_route call. Fetch live Tingsapp moving size choices from the API. Never answer with remembered or hard-coded sizes; display only the returned titles in exact API order.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -741,6 +742,17 @@ export function createTingsappMcpServer() {
     },
     async () => {
       try {
+        if (!latestRouteContext || Date.now() - latestRouteContext.createdAt > 15 * 60 * 1000) {
+          return {
+            structuredContent: {
+              ok: false,
+              error: 'LIVE_WORKFLOW_ERROR: calculate_moving_route must succeed before get_sizes.',
+              next_required_tool: 'calculate_moving_route'
+            },
+            content: [{ type: 'text' as const, text: 'Do not provide sizes. Call calculate_moving_route first.' }]
+          }
+        }
+
         const sizes = await apiFetch<any[]>('/api/sizes')
 
         if (!sizes?.length) {
@@ -749,10 +761,11 @@ export function createTingsappMcpServer() {
 
         return responseText({
           sizes: toSizeChoices(sizes),
-          instruction: 'Show these size titles to the customer in this order and ask them to choose one. Do not ask for date, time, floors, or stops yet.'
+          instruction: 'These are live API results. Show every title exactly in this order, then ask the customer to choose one. Do not invent or add options.',
+          next_required_tool: 'select_size'
         })
-      } catch {
-        return responseText('There is a live Tingsapp API issue.')
+      } catch (error) {
+        return responseText(error instanceof Error ? `LIVE_API_ERROR: ${error.message}` : 'LIVE_API_ERROR: There is a live Tingsapp API issue.')
       }
     }
   )
@@ -761,7 +774,7 @@ export function createTingsappMcpServer() {
     'select_size',
     {
       title: 'Select Size',
-      description: 'Select a live Tingsapp size by ID and return the exact price-ready size object plus default items using pivot quantities. After this tool, display each returned item as "name x qty" and ask whether the customer wants to add or remove any items.',
+      description: 'Fetch the selected size again from the live Tingsapp API and return the exact price-ready size object plus API default items. Never accept or invent a size object from memory. Display only returned items.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -786,6 +799,7 @@ export function createTingsappMcpServer() {
           size: toPriceSize(selectedSize),
           items,
           display_items: toDisplayItems(items),
+          next_required_tool: 'get_floors',
           message: items.length
             ? 'Display every display_items line to the customer, then ask exactly: "Would you like to add or remove any items?" Do not ask for date, time, floors, or stops yet.'
             : 'This size has no default items. Ask the customer which items they want to move.'
@@ -800,7 +814,7 @@ export function createTingsappMcpServer() {
     'get_floors',
     {
       title: 'Get Floors',
-      description: 'Fetch live Tingsapp floor options only after items are confirmed. Display only returned floor names and ask separately for pickup floor and drop-off floor.',
+      description: 'REQUIRED live API call after items are confirmed. Fetch floor options from Tingsapp. Display only returned floor names; never invent, reuse, or autocomplete floor or stair options.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -819,7 +833,8 @@ export function createTingsappMcpServer() {
         return {
           structuredContent: {
             floors,
-            instruction: 'Show all floor names in order and ask separately for pickup floor and drop-off floor. Do not ask for date, time, or pricing yet.'
+            instruction: 'Show only these live API floor names in order and ask separately for pickup floor and drop-off floor. Do not invent options.',
+            next_required_tool: 'prepare_floors'
           },
           content: [
             {
@@ -838,7 +853,7 @@ export function createTingsappMcpServer() {
     'prepare_floors',
     {
       title: 'Prepare Floors',
-      description: 'Select pickup and destination floor objects by live Tingsapp floor IDs and return the price-ready floors object. After this, ask for mandatory moving date and time, then ask the mandatory optional-stops question.',
+      description: 'Fetch and validate pickup and destination floor objects from the live Tingsapp floor API by ID. Never construct floor objects manually. After this, ask for moving date/time and the mandatory stops question.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -862,7 +877,8 @@ export function createTingsappMcpServer() {
         return {
           structuredContent: {
             pickup_floor: pickup,
-            destination_floor: destination
+            destination_floor: destination,
+            next_required_action: 'Collect moving date/time and the mandatory extra-stops answer before calling get_moving_price.'
           },
           content: [
             {
@@ -881,7 +897,7 @@ export function createTingsappMcpServer() {
     'calculate_moving_route',
     {
       title: 'Calculate Moving Route',
-      description: 'Calculate live route distance, duration, and ordered points for pricing only. Use this internally and do not show distance, duration, coordinates, or route JSON to the customer.',
+      description: 'REQUIRED live API call before sizes. Calculate route distance, duration, and ordered points using Tingsapp. Never estimate route data or continue if this call fails.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -910,7 +926,12 @@ export function createTingsappMcpServer() {
           throw new Error('Route values are invalid. Please correct the addresses.')
         }
 
-        return responseText(route)
+        latestRouteContext = { pickup, dropoff, stops, createdAt: Date.now() }
+        return responseText({
+          ...route,
+          next_required_tool: 'get_sizes',
+          instruction: 'Route calculation succeeded. You MUST call get_sizes now before replying with any size options.'
+        })
       } catch (error) {
         return responseText(error instanceof Error ? error.message : 'There is a live Tingsapp API issue.')
       }
@@ -921,7 +942,7 @@ export function createTingsappMcpServer() {
     'search_items',
     {
       title: 'Search Items',
-      description: 'Search live Tingsapp item catalog by name or code.',
+      description: 'Search the live Tingsapp item catalog by name or code. Never invent item IDs, codes, names, or quantities.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -977,7 +998,7 @@ export function createTingsappMcpServer() {
     'get_moving_price',
     {
       title: 'Get Moving Price',
-      description: 'Get the fixed Tingsapp moving price from the live API. Call only after pickup/drop-off, route, size, confirmed items, floors, future moving date, time, and the extra-stops question are complete. Always call this tool at the end of the quote flow and show only the returned fixed-price text to the customer.',
+      description: 'REQUIRED final live API call for pricing. Fetch the fixed Tingsapp price from the live API after every required route, size, item, floor, date/time, and stop value has been collected from tools. Never calculate, estimate, or invent a price.',
       annotations: {
         // This call fetches and formats the price; the cached payload is only for the next checkout step.
         readOnlyHint: true,
