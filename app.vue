@@ -37,14 +37,7 @@
           <li>get_floors</li>
           <li>prepare_floors</li>
           <li>get_moving_price</li>
-          <li>send_phone_verification_code</li>
-          <li>verify_phone_code</li>
-          <li>open_checkout</li>
-          <li>get_customer_payment_methods</li>
-          <li>create_payment_setup</li>
-          <li>attach_customer_payment_method</li>
-          <li>create_customer_payment</li>
-          <li>create_customer_order</li>
+          <li>create_order_draft</li>
         </ul>
       </div>
     </section>

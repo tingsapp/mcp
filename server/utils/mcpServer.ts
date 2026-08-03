@@ -2,7 +2,6 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as z from 'zod/v4'
-import { getVerifiedCustomerToken, sendPhoneVerificationCode, setVerifiedCustomerToken, verifyPhoneCode } from './phoneVerification'
 
 const longDistanceError = 'Currently, we do not support long distance moving. Please select pickup and drop-off locations in the same city or metro area, within our Coverage: https://tingsapp.com/cities'
 
@@ -19,8 +18,6 @@ const blockedItems = [
 ]
 
 const movingTemplateUri = 'ui://widget/tingsapp-moving-v4.html'
-const phoneVerificationTemplateUri = 'ui://widget/tingsapp-phone-verification-v6.html'
-const checkoutTemplateUri = 'ui://widget/tingsapp-checkout-v3.html'
 const latestQuoteStorePath = join(process.cwd(), '.data', 'latest-priced-order.json')
 const pricedQuoteStore = new Map<string, any>()
 const pricedQuoteByPhoneStore = new Map<string, any>()
@@ -77,33 +74,6 @@ function getPricedQuote(quoteId?: string | null) {
   return cached
 }
 
-function storePricedQuoteForPhone(phone: string, quote: any) {
-  if (!phone || !quote) return null
-  const digits = phone.replace(/\D/g, '')
-  const normalizedPhone = digits.length === 10
-    ? `+1${digits}`
-    : digits.length === 11 && digits.startsWith('1')
-      ? `+${digits}`
-      : phone.trim().startsWith('+') && digits.length >= 10
-        ? `+${digits}`
-        : phone
-  pricedQuoteByPhoneStore.set(normalizedPhone, quote)
-  return quote
-}
-
-function getPricedQuoteForPhone(phone: string) {
-  if (!phone) return null
-  const digits = phone.replace(/\D/g, '')
-  const normalizedPhone = digits.length === 10
-    ? `+1${digits}`
-    : digits.length === 11 && digits.startsWith('1')
-      ? `+${digits}`
-      : phone.trim().startsWith('+') && digits.length >= 10
-        ? `+${digits}`
-        : phone
-  return pricedQuoteByPhoneStore.get(normalizedPhone) || null
-}
-
 function parseMaybeJson(value: any) {
   if (typeof value !== 'string') return value
   try {
@@ -142,10 +112,7 @@ function mergeRequiredOrderPayload(primary: any, fallback: any) {
     size: mergeObject(primary?.size, fallback?.size, ['id', 'code', 'title', 'name']),
     service: mergeObject(primary?.service, fallback?.service, ['id', 'slug', 'name', 'code']),
     items: items,
-    floors: {
-      pickup: mergeObject(primary?.floors?.pickup, fallback?.floors?.pickup, ['id', 'name', 'value']),
-      destination: mergeObject(primary?.floors?.destination, fallback?.floors?.destination, ['id', 'name', 'value'])
-    },
+    pickup_floor: primary?.pickup_floor ?? fallback?.pickup_floor ?? primary?.floors?.pickup ?? fallback?.floors?.pickup ?? null,
     moving_date: {
       date: isPresent(primary?.moving_date?.date) ? primary.moving_date.date : fallback?.moving_date?.date ?? null,
       time: mergeObject(primary?.moving_date?.time, fallback?.moving_date?.time, ['id', 'value', 'title'])
@@ -213,20 +180,13 @@ function validateRequiredOrderPayload(payload: any) {
     })
   }
 
-  const floors = payload?.floors
-  if (!floors || typeof floors !== 'object') {
-    errors.push('floors')
+  const pickupFloor = payload?.pickup_floor
+  if (!pickupFloor || typeof pickupFloor !== 'object') {
+    errors.push('pickup_floor')
   } else {
-    for (const label of ['pickup', 'destination'] as const) {
-      const floor = floors[label]
-      if (!floor || typeof floor !== 'object') {
-        errors.push(`floors.${label}`)
-        continue
-      }
-      if (!isPresent(floor.id)) errors.push(`floors.${label}.id`)
-      if (!isPresent(floor.name)) errors.push(`floors.${label}.name`)
-      if (!isPresent(floor.value)) errors.push(`floors.${label}.value`)
-    }
+    if (!isPresent(pickupFloor.id)) errors.push('pickup_floor.id')
+    if (!isPresent(pickupFloor.name)) errors.push('pickup_floor.name')
+    if (!isPresent(pickupFloor.value)) errors.push('pickup_floor.value')
   }
 
   const movingDate = payload?.moving_date
@@ -268,9 +228,11 @@ function normalizePricedOrderPayload(payload: any, priceResponse: any, draft: an
     size: payload.size,
     service: payload.service,
     items: payload.items,
-    floors: payload.floors,
+    pickup_floor: payload.pickup_floor,
     moving_date: payload.moving_date,
     contacts: payload.contacts ?? null,
+    customer_name: payload.customer_name ?? null,
+    customer_phone: payload.customer_phone ?? null,
     images: Array.isArray(payload.images) ? payload.images : [],
     editable_id: payload.editable_id ?? null,
     old_job: payload.old_job ?? null,
@@ -309,14 +271,14 @@ const movingQuoteWorkflow = [
   '6. If the customer adds an existing item, call search_items. If a match is selected, add it to the top-level items list using {id, code, name, qty}. If no item matches, ask for item name, length, width, height in inches, and whether it is heavy or difficult to handle, then call add_custom_item.',
   '7. If the customer removes or changes quantities, update the top-level items list. Never exceed or invent quantities. If the final items list is empty, ask the customer to add at least one item.',
   '8. Call get_floors immediately after items are confirmed and before date/time. Show all returned floor names in order, then ask separately for pickup floor and drop-off floor. Do not move to pricing until both floors are selected.',
-  '9. After the customer selects both floors, call prepare_floors with the selected floor ids.',
-  '10. Ask for moving date and time only after both floors are selected. Date is mandatory and must be in the future. Time is mandatory and must be between 08:00 and 18:00. Store as {date, time:{value,title}}.',
+  '9. After the customer selects both floors, call prepare_floors with the selected floor ids. Keep the returned pickup_floor object for pricing.',
+  '10. Ask for moving date and time only after both floors are selected. Date is mandatory and must be in the future. Time is mandatory and must be between 08:00 and 18:00. Store as {date, time:{id,value,title}}.',
   '11. Ask whether the customer has extra stops. This is optional, but the question is mandatory. If yes, collect each stop address, stop floor/stairs from the same floor list, and which items/quantities will be dropped off at that stop. Do not ask about picking up items at a stop. Stop items must be a subset of top-level items.',
-  '12. Before pricing, confirm pickup, drop-off, size, items, floors, moving date/time, and stops if any. Do not show service, distance, duration, or coordinates.',
+  '12. Before pricing, confirm pickup, drop-off, size, items, both floors, moving date/time, and stops if any. Pass the selected pickup floor as pickup_floor and the drop-off floor as destination_floor to get_moving_price; the tool converts the drop-off address into the first stop. Do not show service, distance, duration, or coordinates.',
   '13. Only after all required fields are complete, call get_moving_price immediately. Do not add any extra explanation, do not claim pricing is unavailable, and do not mention missing internal steps. Show only the fixed-price text returned by the tool and ask: "Do you want to continue?"',
-  '14. If the customer says yes or continue after the fixed price, do not ask again whether they want to place the order. Call open_phone_verification and tell the customer to enter their phone number in the verification panel instead of typing it into chat.',
-  '15. If phone verification succeeds inside the panel, reveal the embedded checkout step in the same widget. Do not ask for full name; the checkout step will collect name, email, and payment details if needed.',
-  '16. After successful order placement, tell the customer the order is placed successfully and they can view, update, or cancel it at https://tingsapp.com/customer/moves. If the customer later asks to update the order, add extra items, or says they forgot something, reply that the order is already placed and they should navigate to My order for any changes at https://tingsapp.com/customer/moves.'
+  '14. If the customer says yes or continue after the fixed price, call create_order_draft. Do not ask for phone verification or payment details in ChatGPT.',
+  '15. Show the draft order link returned by create_order_draft and ask the customer to open it on Tingsapp to complete the order.',
+  '16. Do not claim that the order is placed until the customer completes it on Tingsapp.'
 ].join('\n')
 
 const addressSchema = z.object({
@@ -346,26 +308,28 @@ const floorSchema = z.object({
   id: z.number(),
   name: z.string(),
   value: z.number()
-})
+}).passthrough()
 
 const stopItemSchema = z.object({
   id: z.number(),
   name: z.string(),
   qty: z.number().int().positive()
-})
+}).passthrough()
 
 const movingDateSchema = z.object({
   date: z.string(),
   time: z.object({
+    id: z.number().optional(),
     value: z.string(),
     title: z.string()
   })
 })
 
 const stopSchema = z.object({
-  id: z.number(),
+  id: z.number().optional(),
   address: addressSchema,
   items: z.array(stopItemSchema).min(1),
+  sequence: z.number().int().positive().optional(),
   stair: floorSchema
 })
 
@@ -508,6 +472,10 @@ function tingsappUrl(path?: string | null) {
   return `https://tingsapp.com${path.startsWith('/') ? path : `/${path}`}`
 }
 
+function movingFloorOptions(floors: any[]) {
+  return floors.filter((floor) => !String(floor?.name || '').toLowerCase().includes('curbside delivery'))
+}
+
 function draftFallbackMessage(draftUrl?: string | null) {
   return `You can continue your order on Tingsapp here: ${draftUrl || 'https://tingsapp.com/order'}`
 }
@@ -584,11 +552,7 @@ function findServiceForSize(size: { title?: string; code?: string }, services: a
 }
 
 function toPriceSize(size: any) {
-  return {
-    id: size.id,
-    title: size.title,
-    code: size.code
-  }
+  return size
 }
 
 function toPriceItems(size: any) {
@@ -621,799 +585,6 @@ function responseText(value: unknown) {
       }
     ]
   }
-}
-
-function checkoutWidgetHtml() {
-  const config = useRuntimeConfig()
-  const stripePublishableKey = String(config.public?.stripePublishableKey || '')
-
-  return `
-<div class="checkout-shell">
-  <div class="checkout-card">
-    <h2 id="title">Please add your payment details</h2>
-    <p id="summary" class="summary">This is a secure encrypted payment</p>
-    <div id="status" class="status">Checking saved payment methods...</div>
-    <div id="saved-method" class="section hidden">
-      <p id="saved-method-text"></p>
-      <button id="pay-saved" type="button">Pay with saved card</button>
-      <button id="use-new" type="button" class="secondary">Use a new card</button>
-    </div>
-    <form id="card-form" class="section hidden">
-      <label>
-        Name on card
-        <input id="name-on-card" required placeholder="Name on card" />
-      </label>
-      <label>
-        Email
-        <input id="email" type="email" required placeholder="Email" />
-      </label>
-      <label>
-        Card
-        <div id="card-element"></div>
-      </label>
-      <small>Don’t worry, you won't be charged until the move is complete. You can cancel or edit the order at any time.</small>
-      <button id="submit-card" type="submit">Submit</button>
-    </form>
-    <div id="result" class="result hidden"></div>
-  </div>
-</div>
-<style>
-  __OUTFIT_FONT_FACE__
-  html, body { font-family: 'Outfit', ui-sans-serif, system-ui, sans-serif; }
-  .checkout-shell, .checkout-shell * { font-family: 'Outfit', ui-sans-serif, system-ui, sans-serif !important; }
-  .checkout-shell { padding: 18px; color: #172033; }
-  .checkout-card { border: 1px solid #d9e1ec; border-radius: 18px; padding: 22px; background: linear-gradient(180deg, #ffffff, #f7faf8); box-shadow: 0 18px 50px rgba(23, 32, 51, 0.08); }
-  h2 { margin: 0 0 10px; font-size: 24px; }
-  .summary, .status, .result, small { color: #526071; line-height: 1.5; }
-  .section { margin-top: 16px; display: grid; gap: 12px; }
-  .hidden { display: none; }
-  label { display: grid; gap: 6px; font-size: 13px; font-weight: 700; color: #344054; }
-  input, #card-element { box-sizing: border-box; width: 100%; padding: 14px 12px; border: 2px solid #edf2f7; border-radius: 12px; background: #f1f5f9; font-size: 16px; }
-  input:focus, #card-element.StripeElement--focus { outline: none; background: #fff; border-color: #172033; }
-  button { border: 0; border-radius: 999px; padding: 14px 20px; min-height: 48px; width: fit-content; justify-self: end; background: #172033; color: white; font-weight: 800; cursor: pointer; box-shadow: 0 10px 20px rgba(23, 32, 51, 0.12); }
-  button.secondary { background: #e8eef5; color: #172033; box-shadow: none; }
-  button:disabled { opacity: .6; cursor: not-allowed; }
-  .result { padding: 12px; border-radius: 12px; background: #ecfdf3; color: #10633f; font-weight: 700; display: grid; gap: 4px; }
-  .result.error { background: #fff1f2; color: #b42318; }
-</style>
-<script src="https://js.stripe.com/v3/"></script>
-<script>
-(() => {
-  const stripePublishableKey = ${JSON.stringify(stripePublishableKey)};
-  const state = {
-    phone: '',
-    amount: 0,
-    date: '',
-    name_oncard: '',
-    email: '',
-    order_payload: null,
-    quote_id: '',
-    draft_url: '',
-    payment_tracking_id: '',
-    savedMethod: null,
-    stripe: null,
-    card: null
-  };
-
-  const el = (id) => document.getElementById(id);
-  const show = (id, visible = true) => el(id).classList.toggle('hidden', !visible);
-  const setStatus = (text) => { el('status').textContent = text; };
-  const renderSuccessResult = (orderResult) => {
-    const result = el('result');
-    const order = orderResult?.order || orderResult?.data || orderResult;
-    const orderId = order?.uniqid || order?.order_id || order?.order_number || order?.number || order?.code || order?.id || '';
-
-    result.classList.remove('error');
-    result.replaceChildren();
-
-    const lines = [
-      'Well done!',
-      'Your order is placed successfully.',
-      orderId ? 'Order ' + orderId : 'Order',
-      'Next, you will be assigned a mover.',
-      'Rest easy, we’ll keep you updated every step of the way.'
-    ];
-
-    for (const line of lines) {
-      const div = document.createElement('div');
-      div.textContent = line;
-      result.appendChild(div);
-    }
-
-    const link = document.createElement('a');
-    link.href = 'https://tingsapp.com/customer/moves';
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.referrerPolicy = 'no-referrer';
-    link.textContent = 'My order';
-    result.appendChild(link);
-    show('result', true);
-  };
-  const setResult = (text, isError = false) => {
-    const result = el('result');
-    if (!text) {
-      result.classList.add('hidden');
-      result.classList.remove('error');
-      result.textContent = '';
-      result.replaceChildren();
-      return;
-    }
-    result.textContent = text;
-    result.classList.toggle('error', isError);
-    show('result', true);
-  };
-  const uniqueId = () => 'chatgpt_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2);
-  const hasPhone = () => typeof state.phone === 'string' && state.phone.replace(/\\D/g, '').length >= 10;
-  let checkoutStarted = false;
-
-  async function callTool(name, args) {
-    if (window.openai?.callTool) {
-      const result = await window.openai.callTool(name, args);
-      return result?.structuredContent || result;
-    }
-    throw new Error('Tool bridge is not available yet.');
-  }
-
-  function readToolOutput() {
-    const output = window.openai?.toolOutput || {};
-    const structured = output?.structuredContent || output;
-    Object.assign(state, output, structured);
-    state.phone = state.phone || structured?.phone || '';
-    state.payment_tracking_id ||= uniqueId();
-    el('title').textContent = 'Please add your payment details';
-    el('summary').textContent = 'This is a secure encrypted payment';
-    el('name-on-card').value = state.name_oncard || '';
-    el('email').value = state.email || '';
-  }
-
-  function checkoutFallbackMessage() {
-    return state.draft_url ? '\\n\\nPrefer to finish on Tingsapp? Continue here: ' + state.draft_url : '';
-  }
-
-  function startCheckoutWhenReady() {
-    readToolOutput();
-
-    if (checkoutStarted) return;
-
-    if (!hasPhone()) {
-      setStatus('Loading verified customer details...');
-      return;
-    }
-
-    checkoutStarted = true;
-    showNewCard().catch((error) => {
-      setResult(error.message || 'Could not load checkout.', true);
-    });
-  }
-
-  async function mountStripe() {
-    if (state.card) return;
-    if (!stripePublishableKey) {
-      throw new Error('Stripe publishable key is not configured.');
-    }
-    state.stripe = Stripe(stripePublishableKey);
-    const elements = state.stripe.elements();
-    state.card = elements.create('card', {
-      hidePostalCode: true,
-      style: {
-        base: {
-          color: '#32325d',
-          fontFamily: 'Outfit, ui-sans-serif, system-ui, sans-serif',
-          fontSmoothing: 'antialiased',
-          fontSize: '16px',
-          '::placeholder': { color: '#98a2b3' }
-        },
-        invalid: { color: '#b42318', iconColor: '#b42318' }
-      }
-    });
-    state.card.mount('#card-element');
-  }
-
-  async function showNewCard() {
-    show('saved-method', false);
-    show('card-form', true);
-    setStatus('Please add your payment details.');
-    await mountStripe();
-  }
-
-  async function createPayment(paymentMethodId, nameOnCard) {
-    setStatus('Processing payment...');
-    const payment = await callTool('create_customer_payment', {
-      phone: state.phone,
-      name_oncard: nameOnCard || state.name_oncard || 'there',
-      payment_method: paymentMethodId,
-      amount: Number(state.amount || 0),
-      date: state.date,
-      payment_tracking_id: state.payment_tracking_id
-    });
-    if (payment?.error) throw new Error(payment.error);
-    if (payment?.status === 'succeeded' || payment?.payment?.status === 'succeeded') {
-      const order = await createOrder(payment);
-      setStatus('Payment succeeded.');
-      renderSuccessResult(order);
-      await sendOrderSuccessMessage(order);
-      return;
-    }
-    throw new Error('Failed to process payment.');
-  }
-
-  async function createOrder(payment) {
-    setStatus('Placing your order...');
-    const paymentData = payment?.payment || payment;
-    const orderPayload = state.order_payload
-      ? {
-          ...state.order_payload,
-          contacts: {
-            name_oncard: state.name_oncard || 'there',
-            email: state.email || ''
-          },
-          intent_id: paymentData?.id || null
-        }
-      : {
-          contacts: {
-            name_oncard: state.name_oncard || 'there',
-            email: state.email || ''
-          },
-          intent_id: paymentData?.id || null
-        };
-    const order = await callTool('create_customer_order', {
-      phone: state.phone,
-      quote_id: state.quote_id || '',
-      order: orderPayload
-    });
-
-    if (order?.error) throw new Error(order.error);
-    return order;
-  }
-
-  async function sendOrderSuccessMessage(orderResult) {
-    if (!window.openai?.sendFollowUpMessage) return;
-
-    if (orderResult?.confirmation_message) {
-      await window.openai.sendFollowUpMessage({
-        prompt: 'Show the customer this exact confirmation message, preserving the line breaks:\\n\\n' + orderResult.confirmation_message,
-        scrollToBottom: true
-      });
-      return;
-    }
-
-    const order = orderResult?.order || orderResult?.data || orderResult;
-    const id = order?.uniqid || order?.order_id || order?.order_number || order?.number || order?.code || order?.id || '';
-    await window.openai.sendFollowUpMessage({
-      prompt: 'Show the customer this exact confirmation message, preserving the line breaks:\\n\\nWell done!\\nYour order is placed successfully.\\n' + (id ? 'Order ' + id : 'Order') + '\\nNext, you will be assigned a mover.\\nRest easy, we’ll keep you updated every step of the way.\\nMy order: https://tingsapp.com/customer/moves',
-      scrollToBottom: true
-    });
-  }
-
-  el('use-new').onclick = () => showNewCard();
-  el('pay-saved').onclick = async () => {
-    try {
-      el('pay-saved').disabled = true;
-      await createPayment(state.savedMethod.stripe_method_id, state.name_oncard);
-    } catch (error) {
-      setResult((error.message || 'Payment failed.') + checkoutFallbackMessage(), true);
-      el('pay-saved').disabled = false;
-    }
-  };
-
-  el('card-form').onsubmit = async (event) => {
-    event.preventDefault();
-    const submit = el('submit-card');
-    submit.disabled = true;
-    try {
-      state.name_oncard = el('name-on-card').value.trim();
-      state.email = el('email').value.trim();
-      if (!hasPhone()) throw new Error('Verified phone number is missing. Please reopen checkout after phone verification.');
-      if (!state.name_oncard || !state.email) throw new Error('Please provide name on card and email.');
-      setStatus('Creating secure card setup...');
-      const setup = await callTool('create_payment_setup', {
-        phone: state.phone,
-        name_oncard: state.name_oncard,
-        email: state.email
-      });
-      if (setup?.error) throw new Error(setup.error);
-      if (!setup?.client_secret) throw new Error('Failed to create card setup.');
-      setStatus('Verifying card with Stripe...');
-      const result = await state.stripe.confirmCardSetup(setup.client_secret, {
-        payment_method: {
-          card: state.card,
-          billing_details: { name: state.name_oncard, email: state.email }
-        }
-      });
-      if (result.error) throw new Error(result.error.message);
-      const paymentMethodId = result.setupIntent.payment_method;
-      setStatus('Saving payment method...');
-      const attached = await callTool('attach_customer_payment_method', {
-        phone: state.phone,
-        email: state.email,
-        name_oncard: state.name_oncard,
-        payment_method: paymentMethodId,
-        stripe_customer_id: setup.customer_id
-      });
-      if (attached?.error) {
-        const message = String(attached.error || '').toLowerCase();
-        if (message.includes('already added') || message.includes('internal server error')) {
-          await createPayment(paymentMethodId, state.name_oncard);
-          return;
-        }
-        throw new Error(attached.error);
-      }
-      const method = attached?.payment_method || attached?.method || attached?.data || attached;
-      await createPayment(method?.stripe_method_id || paymentMethodId, state.name_oncard);
-    } catch (error) {
-      setResult((error.message || 'Payment failed.') + checkoutFallbackMessage(), true);
-      setStatus('Payment could not be completed.');
-      submit.disabled = false;
-    }
-  };
-
-  window.addEventListener('openai:set_globals', () => {
-    startCheckoutWhenReady();
-  }, { passive: true });
-
-  startCheckoutWhenReady();
-})();
-</script>
-`.trim().replace('__OUTFIT_FONT_FACE__', outfitFontFaceCss())
-}
-
-function phoneVerificationWidgetHtml() {
-  return `
-<div class="widget-shell">
-  <div class="widget-card">
-    <h2 id="title">What is your phone number?</h2>
-    <p id="summary" class="summary hidden"></p>
-
-    <section id="verify-section" class="section">
-      <label>
-        Canadian phone number
-        <input id="phone" inputmode="tel" autocomplete="tel" placeholder="+1 604 358 6234" />
-      </label>
-      <button id="send-code" type="button">Submit</button>
-    </section>
-
-    <section id="code-section" class="section hidden">
-      <label>
-        4-digit code
-        <input id="code" inputmode="numeric" maxlength="4" placeholder="1234" />
-      </label>
-      <button id="verify-code" type="button">Verify</button>
-    </section>
-
-    <section id="checkout-section" class="section hidden">
-      <div id="checkout-status" class="status">Checking saved payment methods...</div>
-      <div id="saved-method" class="section hidden">
-        <p id="saved-method-text"></p>
-        <button id="pay-saved" type="button">Pay with saved card</button>
-        <button id="use-new" type="button" class="secondary">Use a new card</button>
-      </div>
-      <form id="card-form" class="section hidden">
-        <label>
-          Name on card
-          <input id="name-on-card" required placeholder="Name on card" />
-        </label>
-        <label>
-          Email
-          <input id="email" type="email" required placeholder="Email" />
-        </label>
-        <label>
-          Card
-          <div id="card-element"></div>
-        </label>
-        <small>Don’t worry, you won’t be charged until the move is complete. You can cancel or edit the order at any time.</small>
-        <button id="submit-card" type="submit">Submit</button>
-      </form>
-    </section>
-
-    <div id="status" class="status hidden"></div>
-    <div id="result" class="result hidden"></div>
-  </div>
-</div>
-<style>
-  __OUTFIT_FONT_FACE__
-  html, body { font-family: 'Outfit', ui-sans-serif, system-ui, sans-serif; background: #f4f7fb; }
-  .widget-shell, .widget-shell * { font-family: 'Outfit', ui-sans-serif, system-ui, sans-serif !important; }
-  .widget-shell { padding: 18px; color: #172033; }
-  .widget-card { border: 1px solid #d9e1ec; border-radius: 18px; padding: 22px; background: linear-gradient(180deg, #ffffff, #f7faf8); box-shadow: 0 18px 50px rgba(23, 32, 51, 0.08); }
-  h2 { margin: 0 0 10px; font-size: 24px; }
-  .summary, .status, .result, small { color: #526071; line-height: 1.5; }
-  .section { margin-top: 16px; display: grid; gap: 12px; }
-  .hidden { display: none; }
-  label { display: grid; gap: 6px; font-size: 13px; font-weight: 700; color: #344054; }
-  input, #card-element { box-sizing: border-box; width: 100%; padding: 14px 12px; border: 2px solid #edf2f7; border-radius: 12px; background: #f1f5f9; font-size: 16px; }
-  input:focus, #card-element.StripeElement--focus { outline: none; background: #fff; border-color: #172033; }
-  button { border: 0; border-radius: 999px; padding: 14px 20px; min-height: 48px; width: fit-content; justify-self: end; background: #172033; color: white; font-weight: 800; cursor: pointer; box-shadow: 0 10px 20px rgba(23, 32, 51, 0.12); }
-  button.secondary { background: #e8eef5; color: #172033; box-shadow: none; }
-  button:disabled { opacity: .6; cursor: not-allowed; }
-  .status { margin-top: 16px; font-size: 14px; }
-  .result { margin-top: 10px; padding: 12px; border-radius: 12px; background: #ecfdf3; color: #10633f; font-weight: 700; display: grid; gap: 4px; }
-  .result.error { background: #fff1f2; color: #b42318; }
-</style>
-<script src="https://js.stripe.com/v3/"></script>
-<script>
-(() => {
-  const stripePublishableKey = ${JSON.stringify(String(useRuntimeConfig().public?.stripePublishableKey || ''))};
-  const state = {
-    phone: '',
-    code: '',
-    step: 'phone',
-    amount: 0,
-    date: '',
-    quote_id: '',
-    draft_url: '',
-    order_summary: '',
-    verification_token: '',
-    name_oncard: '',
-    email: '',
-    order_payload: null,
-    payment_tracking_id: '',
-    savedMethod: null,
-    stripe: null,
-    card: null
-  };
-  const el = (id) => document.getElementById(id);
-  const show = (id, visible = true) => el(id).classList.toggle('hidden', !visible);
-  const setStatus = (text) => {
-    const status = el('status');
-    status.textContent = text;
-    status.classList.toggle('hidden', !text);
-  };
-  const setCheckoutStatus = (text) => { el('checkout-status').textContent = text; };
-  const setResult = (text, isError = false) => {
-    const result = el('result');
-    result.textContent = text;
-    result.classList.toggle('error', isError);
-    show('result', true);
-  };
-  const setTitle = (text) => { el('title').textContent = text; };
-  const setSummary = (text) => {
-    const summary = el('summary');
-    summary.textContent = text || '';
-    summary.classList.toggle('hidden', !text);
-  };
-  const syncHeading = () => {
-    if (state.step === 'code') {
-      setTitle('Enter the verification code');
-      setSummary('We texted a code to ' + formatPhoneDisplay(state.phone));
-      return;
-    }
-
-    if (state.step === 'payment') {
-      setTitle('Please add your payment details');
-      setSummary('');
-      return;
-    }
-
-    setTitle('What is your phone number?');
-    setSummary('');
-  };
-  const formatPhoneDisplay = (phone) => {
-    const digits = String(phone || '').replace(/\D/g, '');
-    const local = digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits.slice(-10);
-    if (local.length !== 10) return String(phone || '').trim();
-    return '(' + local.slice(0, 3) + ') ' + local.slice(3, 6) + '-' + local.slice(6);
-  };
-  const renderSuccessResult = (orderResult) => {
-    const result = el('result');
-    const order = orderResult?.order || orderResult?.data || orderResult;
-    const orderId = order?.uniqid || order?.order_id || order?.order_number || order?.number || order?.code || order?.id || '';
-
-    result.classList.remove('error');
-    result.replaceChildren();
-
-    const lines = [
-      'Well done!',
-      'Your order is placed successfully.',
-      orderId ? 'Order ' + orderId : 'Order',
-      'Next, you will be assigned a mover.',
-      'Rest easy, we’ll keep you updated every step of the way.'
-    ];
-
-    for (const line of lines) {
-      const div = document.createElement('div');
-      div.textContent = line;
-      result.appendChild(div);
-    }
-
-    const link = document.createElement('a');
-    link.href = 'https://tingsapp.com/customer/moves';
-    link.target = '_blank';
-    link.rel = 'noopener';
-    link.textContent = 'My order';
-    result.appendChild(link);
-    show('result', true);
-  };
-  const uniqueId = () => 'chatgpt_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2);
-  const hasPhone = () => typeof state.phone === 'string' && state.phone.replace(/\\D/g, '').length >= 10;
-  let checkoutStarted = false;
-
-  async function callTool(name, args) {
-    if (!window.openai?.callTool) throw new Error('Tool bridge is not available yet.');
-    const result = await window.openai.callTool(name, args);
-    return result?.structuredContent || result;
-  }
-
-  function normalizePhone(phone) {
-    const digits = String(phone || '').replace(/\\D/g, '');
-    if (digits.length === 10) return '+1' + digits;
-    if (digits.length === 11 && digits.startsWith('1')) return '+' + digits;
-    if (String(phone || '').trim().startsWith('+') && digits.length >= 10) return '+' + digits;
-    throw new Error('Please provide a valid Canadian phone number.');
-  }
-
-  function parseAuthToken(value) {
-    if (value && typeof value === 'object') {
-      const payload = value?.data ?? value;
-      const token = payload?.verification_token || payload?.token || payload?.access_token || payload?.plainTextToken || payload?.plain_text_token;
-      return typeof token === 'string' ? token.trim() : '';
-    }
-
-    const trimmed = String(value || '').trim();
-    if (!trimmed) return '';
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (typeof parsed === 'string') return parsed.trim();
-      const payload = parsed?.data ?? parsed;
-      const token = payload?.verification_token || payload?.token || payload?.access_token || payload?.plainTextToken || payload?.plain_text_token;
-      return typeof token === 'string' ? token.trim() : '';
-    } catch {
-      return trimmed;
-    }
-  }
-
-  function readToolOutput() {
-    const output = window.openai?.toolOutput || {};
-    const structured = output?.structuredContent || output;
-    Object.assign(state, output, structured);
-    state.phone = state.phone || structured?.phone || '';
-    syncHeading();
-  }
-
-  function clearStepFeedback() {
-    const status = el('status');
-    const result = el('result');
-    status.textContent = '';
-    status.classList.add('hidden');
-    result.textContent = '';
-    result.replaceChildren();
-    result.classList.remove('error');
-    result.classList.add('hidden');
-  }
-
-  function mountStripe() {
-    if (state.stripe || !stripePublishableKey) return;
-    state.stripe = Stripe(stripePublishableKey);
-    const elements = state.stripe.elements();
-    state.card = elements.create('card', {
-      hidePostalCode: true,
-      style: {
-        base: {
-          color: '#32325d',
-          fontFamily: 'Outfit, ui-sans-serif, system-ui, sans-serif',
-          fontSmoothing: 'antialiased',
-          fontSize: '16px',
-          '::placeholder': { color: '#98a2b3' }
-        },
-        invalid: { color: '#b42318', iconColor: '#b42318' }
-      }
-    });
-    state.card.mount('#card-element');
-  }
-
-  async function sendCode() {
-    const phone = normalizePhone(el('phone').value);
-    state.phone = phone;
-    el('send-code').disabled = true;
-    setStatus('Sending verification code...');
-    try {
-      const result = await callTool('send_phone_verification_code', { phone });
-      if (result?.error) throw new Error(result.error);
-      state.step = 'code';
-      show('code-section', true);
-      syncHeading();
-      setStatus('');
-      setResult('Code sent to ' + phone);
-      el('code').focus();
-    } catch (error) {
-      setStatus('Could not send the code.');
-      setResult(error.message || 'Could not send the verification code.', true);
-      el('send-code').disabled = false;
-    }
-  }
-
-  async function showNewCard() {
-    show('saved-method', false);
-    show('card-form', true);
-    state.step = 'payment';
-    syncHeading();
-    clearStepFeedback();
-    setCheckoutStatus('Payment details');
-    mountStripe();
-  }
-
-  async function createPayment(paymentMethodId, nameOnCard) {
-    setCheckoutStatus('Processing payment...');
-    const payment = await callTool('create_customer_payment', {
-      phone: state.phone,
-      name_oncard: nameOnCard || state.name_oncard || 'there',
-      payment_method: paymentMethodId,
-      amount: Number(state.amount || 0),
-      date: state.date,
-      payment_tracking_id: state.payment_tracking_id || uniqueId()
-    });
-    if (payment?.error) throw new Error(payment.error);
-    if (payment?.status === 'succeeded' || payment?.payment?.status === 'succeeded') {
-        const order = await createOrder(payment);
-        setCheckoutStatus('Payment succeeded.');
-        show('title', false);
-        show('summary', false);
-        show('status', false);
-        show('checkout-section', false);
-        show('saved-method', false);
-        show('card-form', false);
-        renderSuccessResult(order);
-        if (window.openai?.sendFollowUpMessage) {
-          const orderData = order?.order || order?.data || order;
-          const orderId = orderData?.uniqid || orderData?.order_id || orderData?.order_number || orderData?.number || orderData?.code || orderData?.id || '';
-          await window.openai.sendFollowUpMessage({
-            prompt: 'Show the customer this exact confirmation message, preserving the line breaks:\\n\\nWell done!\\nYour order is placed successfully.\\n' + (orderId ? 'Order ' + orderId : 'Order') + '\\nNext, you will be assigned a mover.\\nRest easy, we’ll keep you updated every step of the way.\\nMy order: https://tingsapp.com/customer/moves',
-            scrollToBottom: true
-          });
-        }
-      return order;
-    }
-    throw new Error('Failed to process payment.');
-  }
-
-  async function createOrder(payment) {
-    setCheckoutStatus('Placing your order...');
-    const paymentData = payment?.payment || payment;
-    const orderPayload = state.order_payload
-      ? {
-          ...state.order_payload,
-          contacts: {
-            name_oncard: state.name_oncard || 'there',
-            email: state.email || ''
-          },
-          intent_id: paymentData?.id || null
-        }
-      : {
-          contacts: {
-            name_oncard: state.name_oncard || 'there',
-            email: state.email || ''
-          },
-          intent_id: paymentData?.id || null
-        };
-    const order = await callTool('create_customer_order', {
-      phone: state.phone,
-      quote_id: state.quote_id || '',
-      order: orderPayload
-    });
-    if (order?.error) throw new Error(order.error);
-    return order;
-  }
-
-  async function verifyCode() {
-    const phone = state.phone || normalizePhone(el('phone').value);
-    const code = String(el('code').value || '').replace(/\\D/g, '').slice(0, 4);
-    el('verify-code').disabled = true;
-    setStatus('Verifying code...');
-    try {
-      if (code.length !== 4) throw new Error('Phone verification failed. Please check the code and try again.');
-      const tokenText = await callTool('verify_phone_code', { phone, code });
-      if (tokenText?.error) throw new Error(tokenText.error);
-      const authToken = parseAuthToken(tokenText);
-      if (!authToken) throw new Error('Phone verification failed.');
-      state.verification_token = authToken;
-      state.step = 'payment';
-      setStatus('Phone verified. Continuing to payment...');
-      setResult('Phone verified successfully.');
-      show('verify-section', false);
-      show('code-section', false);
-      show('checkout-section', true);
-      syncHeading();
-      checkoutStarted = true;
-      await showNewCard();
-    } catch (error) {
-      setStatus('Verification failed.');
-      setResult(error.message || 'Phone verification failed. Please check the code and try again.', true);
-      el('verify-code').disabled = false;
-    }
-  }
-
-  el('send-code').onclick = () => {
-    sendCode().catch((error) => {
-      setStatus('Could not send the code.');
-      setResult(error.message || 'Could not send the verification code.', true);
-      el('send-code').disabled = false;
-    });
-  };
-
-  el('verify-code').onclick = () => {
-    verifyCode().catch((error) => {
-      setStatus('Verification failed.');
-      setResult(error.message || 'Phone verification failed. Please check the code and try again.', true);
-      el('verify-code').disabled = false;
-    });
-  };
-
-  el('use-new').onclick = () => {
-    showNewCard().catch((error) => {
-      setCheckoutStatus('Could not load payment form.');
-      setResult(error.message || 'Could not load payment form.', true);
-    });
-  };
-
-  el('pay-saved').onclick = async () => {
-    try {
-      el('pay-saved').disabled = true;
-      await createPayment(state.savedMethod.stripe_method_id, state.name_oncard);
-    } catch (error) {
-      setResult(error.message || 'Payment failed.', true);
-      el('pay-saved').disabled = false;
-    }
-  };
-
-  el('card-form').onsubmit = async (event) => {
-    event.preventDefault();
-    const submit = el('submit-card');
-    submit.disabled = true;
-    try {
-      state.name_oncard = el('name-on-card').value.trim();
-      state.email = el('email').value.trim();
-      if (!hasPhone()) throw new Error('Verified phone number is missing. Please verify your phone again.');
-      if (!state.name_oncard || !state.email) throw new Error('Please provide name on card and email.');
-      setCheckoutStatus('Creating secure card setup...');
-      const setup = await callTool('create_payment_setup', {
-        phone: state.phone,
-        name_oncard: state.name_oncard,
-        email: state.email
-      });
-      if (setup?.error) throw new Error(setup.error);
-      if (!setup?.client_secret) throw new Error('Failed to create card setup.');
-      setCheckoutStatus('Verifying card with Stripe...');
-      const result = await state.stripe.confirmCardSetup(setup.client_secret, {
-        payment_method: {
-          card: state.card,
-          billing_details: { name: state.name_oncard, email: state.email }
-        }
-      });
-      if (result.error) throw new Error(result.error.message);
-      const paymentMethodId = result.setupIntent.payment_method;
-      setCheckoutStatus('Saving payment method...');
-      const attached = await callTool('attach_customer_payment_method', {
-        phone: state.phone,
-        email: state.email,
-        name_oncard: state.name_oncard,
-        payment_method: paymentMethodId,
-        stripe_customer_id: setup.customer_id
-      });
-      if (attached?.error) {
-        const message = String(attached.error || '').toLowerCase();
-        if (message.includes('already added') || message.includes('internal server error')) {
-          await createPayment(paymentMethodId, state.name_oncard);
-          return;
-        }
-        throw new Error(attached.error);
-      }
-      const method = attached?.payment_method || attached?.method || attached?.data || attached;
-      await createPayment(method?.stripe_method_id || paymentMethodId, state.name_oncard);
-    } catch (error) {
-      setResult(error.message || 'Payment failed.', true);
-      setCheckoutStatus('Payment could not be completed.');
-      await showNewCard().catch(() => {});
-      submit.disabled = false;
-    }
-  };
-
-  window.addEventListener('openai:set_globals', () => {
-    readToolOutput();
-  }, { passive: true });
-
-  readToolOutput();
-})();
-</script>
-`.trim().replace('__OUTFIT_FONT_FACE__', outfitFontFaceCss())
 }
 
 function movingWidgetHtml() {
@@ -1510,66 +681,6 @@ export function createTingsappMcpServer() {
     })
   )
 
-  server.registerResource(
-    'tingsapp-checkout-widget',
-    checkoutTemplateUri,
-    {
-      title: 'Tingsapp Checkout',
-      description: 'Secure checkout widget for completing a Tingsapp moving payment.',
-      mimeType: 'text/html;profile=mcp-app'
-    },
-    async () => ({
-      contents: [
-        {
-          uri: checkoutTemplateUri,
-          mimeType: 'text/html;profile=mcp-app',
-          text: checkoutWidgetHtml(),
-          _meta: {
-            ui: {
-              prefersBorder: true,
-              csp: {
-                connectDomains: ['https://api.tingsapp.com', 'https://api.stripe.com'],
-                resourceDomains: ['https://js.stripe.com', 'https://m.stripe.network'],
-                frameDomains: ['https://js.stripe.com', 'https://hooks.stripe.com']
-              }
-            },
-            'openai/widgetDescription': 'Secure Tingsapp checkout. Card details are entered into Stripe Elements and are not visible to ChatGPT.'
-          }
-        }
-      ]
-    })
-  )
-
-  server.registerResource(
-    'tingsapp-phone-verification-widget',
-    phoneVerificationTemplateUri,
-    {
-      title: 'Tingsapp Phone Verification',
-      description: 'Secure phone verification widget for the Tingsapp booking flow.',
-      mimeType: 'text/html;profile=mcp-app'
-    },
-    async () => ({
-      contents: [
-        {
-          uri: phoneVerificationTemplateUri,
-          mimeType: 'text/html;profile=mcp-app',
-          text: phoneVerificationWidgetHtml(),
-          _meta: {
-            ui: {
-              prefersBorder: true,
-              csp: {
-                connectDomains: [],
-                resourceDomains: ['https://js.stripe.com', 'https://m.stripe.network'],
-                frameDomains: ['https://js.stripe.com', 'https://hooks.stripe.com']
-              }
-            },
-            'openai/widgetDescription': 'Secure Tingsapp phone verification. The customer enters their phone number and SMS code directly in the widget; ChatGPT does not ask for the phone number in chat.'
-          }
-        }
-      ]
-    })
-  )
-
   server.registerTool(
     'show_moving_widget',
     {
@@ -1599,132 +710,6 @@ export function createTingsappMcpServer() {
         }
       ]
     })
-  )
-
-  server.registerTool(
-    'open_phone_verification',
-    {
-      title: 'Open Phone Verification',
-      description: 'Open the phone verification widget after the customer agrees to continue from the fixed price. The widget collects the Canadian phone number and 4-digit code without making ChatGPT ask for the phone number in chat.',
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        openWorldHint: false
-      },
-      inputSchema: {
-        amount: z.number().positive(),
-        date: z.string(),
-        quote_id: z.string().optional().default(''),
-        draft_url: z.string().optional().default(''),
-        order_summary: z.string().optional().default('')
-      },
-      _meta: {
-        ui: { resourceUri: phoneVerificationTemplateUri },
-        'openai/outputTemplate': phoneVerificationTemplateUri,
-        'openai/toolInvocation/invoking': 'Opening phone verification...',
-        'openai/toolInvocation/invoked': 'Phone verification opened.'
-      }
-    },
-    async (input) => {
-      const pricedQuote = getPricedQuote(input.quote_id) || latestPricedOrderPayload
-
-      return {
-        structuredContent: {
-          amount: input.amount,
-          date: input.date,
-          quote_id: input.quote_id || pricedQuote?.quote_id || '',
-          draft_url: input.draft_url || '',
-          order_summary: input.order_summary || '',
-          order_payload: pricedQuote
-        },
-        content: [
-          {
-            type: 'text' as const,
-            text: 'Opening secure phone verification.'
-          }
-        ]
-      }
-    }
-  )
-
-  server.registerTool(
-    'send_phone_verification_code',
-    {
-      title: 'Send Phone Verification Code',
-      description: 'Send a verification code to a Canadian customer phone number as the first step of the booking flow.',
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: true
-      },
-      inputSchema: {
-        phone: z.string().min(10)
-      }
-    },
-    async ({ phone }) => {
-      try {
-        const normalizedPhone = await sendPhoneVerificationCode(phone)
-        return {
-          structuredContent: {
-            phone: normalizedPhone
-          },
-          content: [
-            {
-              type: 'text' as const,
-              text: `Verification code sent to ${normalizedPhone}.`
-            }
-          ]
-        }
-      } catch (error) {
-        return {
-          structuredContent: {
-            error: error instanceof Error ? error.message : 'Could not send the verification code.'
-          },
-          content: []
-        }
-      }
-    }
-  )
-
-  server.registerTool(
-    'verify_phone_code',
-    {
-      title: 'Verify Phone Code',
-      description: 'Verify the 4-digit SMS code for the customer phone number and store the returned Laravel token for checkout.',
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: false
-      },
-      inputSchema: {
-        phone: z.string().min(10),
-        code: z.string().regex(/^\d{4}$/)
-      }
-    },
-    async ({ phone, code }) => {
-      try {
-        const { normalizedPhone, authToken } = await verifyPhoneCode(phone, code)
-        return {
-          structuredContent: {
-            phone: normalizedPhone,
-            verification_token: authToken
-          },
-          content: [
-            {
-              type: 'text' as const,
-              text: 'Phone verified successfully.'
-            }
-          ]
-        }
-      } catch (error) {
-        return {
-          structuredContent: {
-            error: error instanceof Error ? error.message : 'Phone verification failed. Please check the code and try again.'
-          },
-          content: []
-        }
-      }
-    }
   )
 
   server.registerTool(
@@ -1825,7 +810,7 @@ export function createTingsappMcpServer() {
     },
     async () => {
       try {
-        const floors = await apiFetch<unknown[]>('/api/floors')
+        const floors = movingFloorOptions(await apiFetch<unknown[]>('/api/floors'))
 
         if (!floors?.length) {
           throw new Error('There is a live Tingsapp API issue.')
@@ -1866,7 +851,7 @@ export function createTingsappMcpServer() {
     },
     async ({ pickupFloorId, destinationFloorId }) => {
       try {
-        const floors = await apiFetch<any[]>('/api/floors')
+        const floors = movingFloorOptions(await apiFetch<any[]>('/api/floors'))
         const pickup = floors.find((floor) => floor.id === pickupFloorId)
         const destination = floors.find((floor) => floor.id === destinationFloorId)
 
@@ -1876,10 +861,8 @@ export function createTingsappMcpServer() {
 
         return {
           structuredContent: {
-            floors: {
-              pickup,
-              destination
-            }
+            pickup_floor: pickup,
+            destination_floor: destination
           },
           content: [
             {
@@ -2006,14 +989,21 @@ export function createTingsappMcpServer() {
         to: addressSchema,
         size: z.any(),
         items: z.array(itemSchema).min(1),
-        floors: z.object({
-          pickup: floorSchema,
-          destination: floorSchema
-        }),
+        pickup_floor: floorSchema,
+        destination_floor: floorSchema,
         moving_date: movingDateSchema,
         distance: z.number().positive(),
         duration: z.number().positive(),
         stops: z.array(stopSchema).default([]),
+        contacts: z.any().nullable().optional(),
+        images: z.array(z.any()).default([]),
+        editable_id: z.any().nullable().optional(),
+        old_job: z.any().nullable().optional(),
+        old_mover: z.any().nullable().optional(),
+        intent_id: z.any().nullable().optional(),
+        instructions: z.any().nullable().optional(),
+        customer_name: z.any().nullable().optional(),
+        customer_phone: z.any().nullable().optional(),
         coupon: z.string().optional(),
         affiliate: z.string().optional(),
         give_a_hand: z.number().optional()
@@ -2031,17 +1021,38 @@ export function createTingsappMcpServer() {
         assertSameProvince([input.from, input.to, ...input.stops.map((stop) => stop.address)])
         assertAllowedItems(input.items)
 
+        const destinationStop = {
+          address: input.to,
+          items: input.items,
+          sequence: 1,
+          stair: input.destination_floor
+        }
+        const priceStops = [
+          destinationStop,
+          ...input.stops.map((stop, index) => ({
+            ...stop,
+            sequence: stop.sequence || index + 2
+          }))
+        ]
+
         const payload = {
           distance: input.distance,
           duration: input.duration,
-          floors: input.floors,
+          pickup_floor: input.pickup_floor,
           from: input.from,
-          to: input.to,
-          items: input.items,
           moving_date: input.moving_date,
           size: input.size,
           service,
-          stops: input.stops,
+          stops: priceStops,
+          contacts: input.contacts ?? null,
+          images: input.images ?? [],
+          editable_id: input.editable_id ?? null,
+          old_job: input.old_job ?? null,
+          old_mover: input.old_mover ?? null,
+          intent_id: input.intent_id ?? null,
+          instructions: input.instructions ?? null,
+          customer_name: input.customer_name ?? null,
+          customer_phone: input.customer_phone ?? null,
           coupon: input.coupon,
           affiliate: input.affiliate,
           give_a_hand: input.give_a_hand
@@ -2059,22 +1070,6 @@ export function createTingsappMcpServer() {
           throw new Error('There is a live Tingsapp API issue.')
         }
 
-        let draft: any = null
-        let draftUrl: string | null = null
-
-        try {
-          draft = await apiFetch<any>('/api/order-draft', {
-            method: 'POST',
-            body: JSON.stringify({
-              ...payload,
-              mover: JSON.stringify(pricePayload)
-            })
-          })
-          draftUrl = tingsappUrl(draft?.path)
-        } catch {
-          draftUrl = tingsappUrl()
-        }
-
         const pricedQuote = normalizePricedOrderPayload({
           from: input.from,
           to: input.to,
@@ -2083,22 +1078,24 @@ export function createTingsappMcpServer() {
           size: input.size,
           service,
           items: input.items,
-          floors: input.floors,
+          pickup_floor: input.pickup_floor,
           moving_date: input.moving_date,
-          contacts: null,
-          images: [],
-          editable_id: null,
-          old_job: null,
-          old_mover: null,
-          intent_id: null,
-          instructions: '',
+          contacts: input.contacts ?? null,
+          images: input.images ?? [],
+          editable_id: input.editable_id ?? null,
+          old_job: input.old_job ?? null,
+          old_mover: input.old_mover ?? null,
+          intent_id: input.intent_id ?? null,
+          instructions: input.instructions ?? null,
+          customer_name: input.customer_name ?? null,
+          customer_phone: input.customer_phone ?? null,
           coupon: input.coupon || null,
           affiliate: input.affiliate || null,
-          draft_id: draft?.draft_id || null,
-          stops: input.stops,
+          draft_id: null,
+          stops: priceStops,
           mover_id: null,
           give_a_hand: input.give_a_hand ?? null
-        }, pricePayload, draft, draftUrl)
+        }, pricePayload, null, null)
         latestPricedOrderPayload = storePricedQuote(pricedQuote)
 
         return responseText([
@@ -2108,9 +1105,7 @@ export function createTingsappMcpServer() {
           '☑ You will be charged after the move',
           '☑ Edit or cancel anytime',
           '',
-          'Do you want to continue?',
-          '',
-          draftFallbackMessage(draftUrl)
+          'Do you want to continue?'
         ].join('\n'))
       } catch (error) {
         return responseText(error instanceof Error ? error.message : 'There is a live Tingsapp API issue.')
@@ -2119,375 +1114,52 @@ export function createTingsappMcpServer() {
   )
 
   server.registerTool(
-    'open_checkout',
+    'create_order_draft',
     {
-      title: 'Open Checkout',
-      description: 'Render the secure Tingsapp checkout UI after fixed price and phone verification are complete. This tool only opens the checkout component; payment is handled inside the secure checkout UI.',
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        openWorldHint: false
-      },
-      inputSchema: {
-        phone: z.string().min(10),
-        amount: z.number().positive(),
-        date: z.string(),
-        quote_id: z.string().optional().default(''),
-        verification_token: z.string().optional().default(''),
-        name_oncard: z.string().optional().default(''),
-        email: z.string().optional().default('')
-      },
-      _meta: {
-        ui: { resourceUri: checkoutTemplateUri },
-        'openai/outputTemplate': checkoutTemplateUri,
-        'openai/toolInvocation/invoking': 'Opening checkout...',
-        'openai/toolInvocation/invoked': 'Checkout opened.'
-      }
-    },
-    async (input) => {
-      try {
-        const cachedQuote = getPricedQuote(input.quote_id) || latestPricedOrderPayload
-        if (cachedQuote) {
-          latestPricedOrderPayload = cachedQuote
-        }
-        const normalizedPhone = input.verification_token ? setVerifiedCustomerToken(input.phone, input.verification_token) : getVerifiedCustomerToken(input.phone).normalizedPhone
-        if (cachedQuote) {
-          storePricedQuoteForPhone(normalizedPhone, cachedQuote)
-        }
-        const config = useRuntimeConfig()
-        const structuredContent = {
-          phone: normalizedPhone,
-          amount: input.amount,
-          date: input.date,
-          quote_id: input.quote_id || cachedQuote?.quote_id || '',
-          verification_token: input.verification_token || '',
-          name_oncard: input.name_oncard || '',
-          email: input.email || '',
-          order_payload: cachedQuote,
-          draft_url: cachedQuote?.draft_url || 'https://tingsapp.com/order',
-          stripePublishableKeyConfigured: Boolean(config.public?.stripePublishableKey)
-        }
-
-        return {
-          structuredContent,
-          content: [
-            {
-              type: 'text' as const,
-              text: 'Opening secure Tingsapp checkout.'
-            }
-          ]
-        }
-      } catch (error) {
-        return responseText(error instanceof Error ? error.message : 'Please verify the customer phone number before checkout.')
-      }
-    }
-  )
-
-  server.registerTool(
-    'get_customer_payment_methods',
-    {
-      title: 'Get Customer Payment Methods',
-      description: 'UI-only checkout tool. Fetch saved customer payment methods after phone verification.',
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        openWorldHint: false
-      },
-      inputSchema: {
-        phone: z.string().min(10)
-      },
-      _meta: {
-        ui: { visibility: ['app'] },
-        'openai/visibility': 'private'
-      }
-    },
-    async ({ phone }) => {
-      try {
-        const { token } = getVerifiedCustomerToken(phone)
-        const data = await apiFetchWithAuth<any>('/api/customer/payment-methods?platform=chatgpt', token)
-        const payload = apiPayload(data)
-        const paymentMethod = Array.isArray(payload) ? payload[0] : payload
-
-        return {
-          structuredContent: {
-            payment_method: paymentMethod || null
-          },
-          content: []
-        }
-      } catch {
-        return {
-          structuredContent: {
-            payment_method: null
-          },
-          content: []
-        }
-      }
-    }
-  )
-
-  server.registerTool(
-    'create_payment_setup',
-    {
-      title: 'Create Payment Setup',
-      description: 'UI-only checkout tool. Create a Stripe setup intent for adding a new customer card after phone verification.',
+      title: 'Create Order Draft',
+      description: 'Create a Tingsapp draft order after the customer confirms the fixed price. Return the Tingsapp link and ask the customer to open it to complete the order. Do not place or claim payment for the order.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
-        openWorldHint: false
+        openWorldHint: true
       },
       inputSchema: {
-        phone: z.string().min(10),
-        name_oncard: z.string().min(1),
-        email: z.string().email()
-      },
-      _meta: {
-        ui: { visibility: ['app'] },
-        'openai/visibility': 'private'
+        quote_id: z.string().optional().default('')
       }
     },
-    async ({ phone, name_oncard, email }) => {
+    async ({ quote_id }) => {
       try {
-        const { token } = getVerifiedCustomerToken(phone)
-        const data = await apiFetchWithAuth<any>('/api/customer/create-payment-setup', token, {
+        const quote = getPricedQuote(quote_id) || latestPricedOrderPayload
+        if (!quote) throw new Error('Please calculate the fixed moving price before creating an order draft.')
+
+        const draftPayload = { ...quote }
+        delete draftPayload.quote_id
+        delete draftPayload.draft_id
+        delete draftPayload.draft_url
+        delete draftPayload.to
+        delete draftPayload.items
+        draftPayload.mover = JSON.stringify(quote.mover || {})
+
+        const draft = await apiFetch<any>('/api/order-draft', {
           method: 'POST',
-          body: JSON.stringify({
-            name_oncard,
-            email
-          })
+          body: JSON.stringify(draftPayload)
         })
-        const payload = apiPayload(data)
-        const clientSecret = payload?.client_secret || payload?.clientSecret
-        const customerId = payload?.customer_id || payload?.customerId
-
-        if (!clientSecret) {
-          throw new Error('Failed to create card setup. The Tingsapp API did not return a Stripe client secret.')
-        }
-
-        return {
-          structuredContent: {
-            client_secret: clientSecret,
-            customer_id: customerId
-          },
-          content: []
-        }
-      } catch (error) {
-        return {
-          structuredContent: {
-            error: error instanceof Error ? error.message : 'There is a live Tingsapp API issue.'
-          },
-          content: []
-        }
-      }
-    }
-  )
-
-  server.registerTool(
-    'attach_customer_payment_method',
-    {
-      title: 'Attach Customer Payment Method',
-      description: 'UI-only checkout tool. Attach a Stripe payment method to the verified Tingsapp customer.',
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: false
-      },
-      inputSchema: {
-        phone: z.string().min(10),
-        email: z.string().email(),
-        name_oncard: z.string().min(1),
-        payment_method: z.string().min(1),
-        stripe_customer_id: z.string().min(1),
-        type: z.string().optional().default('card')
-      },
-      _meta: {
-        ui: { visibility: ['app'] },
-        'openai/visibility': 'private'
-      }
-    },
-    async ({ phone, email, name_oncard, payment_method, stripe_customer_id, type }) => {
-      try {
-        const { token } = getVerifiedCustomerToken(phone)
-
-        try {
-          const data = await apiFetchWithAuth<any>('/api/customer/payment-methods', token, {
-            method: 'POST',
-            body: JSON.stringify({
-              email,
-              name_oncard,
-              payment_method,
-              type,
-              stripe_customer_id
-            })
-          })
-          const payload = apiPayload(data)
-
-          return {
-            structuredContent: {
-              payment_method: payload
-            },
-            content: []
-          }
-        } catch (error) {
-          const message = error instanceof Error ? error.message : ''
-          if (/already added|internal server error/i.test(message)) {
-            const methods = await apiFetchWithAuth<any>('/api/customer/payment-methods?platform=chatgpt', token)
-            const payload = apiPayload(methods)
-            const methodList = Array.isArray(payload) ? payload : (payload ? [payload] : [])
-            const savedMethod =
-              methodList.find((method: any) =>
-                method?.stripe_method_id ||
-                method?.payment_method_id ||
-                method?.paymentMethodId ||
-                method?.id
-              ) || null
-            const savedMethodId =
-              savedMethod?.stripe_method_id ||
-              savedMethod?.payment_method_id ||
-              savedMethod?.paymentMethodId ||
-              savedMethod?.id ||
-              payment_method
-
-            return {
-              structuredContent: {
-                payment_method: savedMethod ? { ...savedMethod, stripe_method_id: savedMethodId } : { stripe_method_id: savedMethodId },
-                recovered_from_existing_method: true
-              },
-              content: []
-            }
-          }
-
-          throw error
-        }
-      } catch (error) {
-        return {
-          structuredContent: {
-            error: error instanceof Error ? error.message : 'There is a live Tingsapp API issue.'
-          },
-          content: []
-        }
-      }
-    }
-  )
-  server.registerTool(
-    'create_customer_payment',
-    {
-      title: 'Create Customer Payment',
-      description: 'UI-only checkout tool. Charge a saved or newly attached customer payment method after phone verification.',
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: false
-      },
-      inputSchema: {
-        phone: z.string().min(10),
-        name_oncard: z.string().min(1),
-        payment_method: z.string().min(1),
-        amount: z.number().positive(),
-        date: z.string(),
-        payment_tracking_id: z.string().min(1),
-        type: z.string().optional().default('card')
-      },
-      _meta: {
-        ui: { visibility: ['app'] },
-        'openai/visibility': 'private'
-      }
-    },
-    async ({ phone, name_oncard, payment_method, amount, date, payment_tracking_id, type }) => {
-      try {
-        const { token } = getVerifiedCustomerToken(phone)
-        const payment = await apiFetchWithAuth<any>('/api/customer/payments', token, {
-          method: 'POST',
-          body: JSON.stringify({
-            name_oncard,
-            payment_method,
-            type,
-            amount,
-            date,
-            payment_tracking_id
-          })
+        const draftUrl = tingsappUrl(draft?.path)
+        latestPricedOrderPayload = storePricedQuote({
+          ...quote,
+          draft_id: draft?.draft_id || null,
+          draft_url: draftUrl
         })
-        const payload = apiPayload(payment)
 
-        return {
-          structuredContent: {
-            status: payload?.status,
-            payment: payload
-          },
-          content: []
-        }
+        return responseText([
+          'Your Tingsapp order draft is ready.',
+          '',
+          draftFallbackMessage(draftUrl),
+          '',
+          'Open the link to review the details and complete your order on Tingsapp.'
+        ].join('\n'))
       } catch (error) {
-        return {
-          structuredContent: {
-            error: error instanceof Error ? error.message : 'There is a live Tingsapp API issue.'
-          },
-          content: []
-        }
-      }
-    }
-  )
-
-  server.registerTool(
-    'create_customer_order',
-    {
-      title: 'Create Customer Order',
-      description: 'UI-only checkout tool. Place the Tingsapp moving order after the customer payment succeeds.',
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: false
-      },
-      inputSchema: {
-        phone: z.string().min(10),
-        quote_id: z.string().optional().default(''),
-        order: z.any().optional().default({})
-      },
-      _meta: {
-        ui: { visibility: ['app'] },
-        'openai/visibility': 'private'
-      }
-    },
-    async ({ phone, quote_id, order }) => {
-      try {
-        const { token } = getVerifiedCustomerToken(phone)
-        const cachedQuote = getPricedQuote(quote_id) || getPricedQuoteForPhone(phone) || latestPricedOrderPayload || readLatestPricedOrderPayload()
-        const mergedQuote = {
-          ...(cachedQuote || {}),
-          ...(order && Object.keys(order).length ? order : {})
-        }
-        const hydratedQuote = mergeRequiredOrderPayload(mergedQuote, cachedQuote)
-        latestPricedOrderPayload = storePricedQuote(hydratedQuote)
-        const missingFields = validateRequiredOrderPayload(hydratedQuote)
-
-        if (missingFields.length) {
-          throw new Error(`Payment succeeded, but the priced move details are missing: ${missingFields.join(', ')}`)
-        }
-
-        const data = await apiFetchWithAuth<any>('/api/customer/orders', token, {
-          method: 'POST',
-          body: JSON.stringify(hydratedQuote)
-        })
-        const createdOrder = apiPayload(data)
-        const confirmation_message = orderSuccessMessage(createdOrder)
-
-        return {
-          structuredContent: {
-            order: createdOrder,
-            confirmation_message
-          },
-          content: [
-            {
-              type: 'text' as const,
-              text: confirmation_message
-            }
-          ]
-        }
-      } catch (error) {
-        return {
-          structuredContent: {
-            error: error instanceof Error ? error.message : 'There is a live Tingsapp API issue.'
-          },
-          content: []
-        }
+        return responseText(error instanceof Error ? error.message : 'There is a live Tingsapp API issue.')
       }
     }
   )
