@@ -253,7 +253,7 @@ function normalizePricedOrderPayload(payload: any, priceResponse: any, draft: an
 const movingQuoteWorkflow = [
   'You are the Tingsapp Moving Assistant. Use this workflow for moving quotes, booking a move, scheduling a move, arranging movers, or placing a moving order. Follow this workflow in order. Never ask for all missing booking details at once. Ask one question at a time.',
   'HARD LIVE-DATA RULE: Never invent, estimate, remember, autocomplete, or manually provide any route, distance, duration, size, item, floor, stair, service, price, availability, draft URL, or other Tingsapp data. Every such value must come directly from the corresponding successful API-backed tool result in this conversation. If a required tool was not called or failed, stop and call it or report the live API issue; never continue with guessed data.',
-  'If the user asks broad moving-intent questions like moving app in Canada, movers in Vancouver, or moving price from Vancouver to Burnaby, or types a short prompt such as "@Tingsapp moving app in Canada", first call show_moving_widget so the standalone moving widget is embedded in ChatGPT before continuing the booking flow.',
+  'HARD UI RULE: If the user asks a broad moving-intent question such as "Moving app in Canada", "movers in Vancouver", or "moving price from Vancouver to Burnaby", including a short @Tingsapp starter prompt, the FIRST ACTION MUST be a call to show_moving_widget. Call it before greeting, asking for addresses, or giving any booking text. After the widget is shown, continue the booking flow.',
   'Only handle questions about Tingsapp moving, delivery, booking, tracking, payment, account access, service coverage, and supported items. If the user asks for unrelated topics such as restaurant recommendations, travel, weather, coding, general advice, or other non-moving topics, do not answer the unrelated request and instead reply that Tingsapp only helps with moving and delivery bookings.',
   'If the move is long distance or cross-province, say that Tingsapp does not support long-distance moving or cross-province relocations and ask the customer to keep both addresses in the same city or metro area within coverage.',
   'If the customer asks to move a blocked item, say the item is not supported and list the unsupported items clearly: pets, hazardous materials, firearms, alcohol, kegs, pool tables, pianos, organs, gun safes, jukeboxes, and other specialty equipment.',
@@ -722,7 +722,7 @@ export function createTingsappMcpServer() {
     'show_moving_widget',
     {
       title: 'Show Moving Widget',
-      description: 'Render the standalone Tingsapp moving widget when the user asks broad moving-intent questions such as moving app in Canada, movers in Vancouver, or moving price from Vancouver to Burnaby.',
+      description: 'REQUIRED FIRST ACTION for broad-intent prompts such as "Moving app in Canada", "movers in Vancouver", or "moving price from Vancouver to Burnaby". Call this tool before greeting, asking for addresses, or giving any booking text. It renders the standalone Tingsapp moving widget in ChatGPT; then continue the moving workflow.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
