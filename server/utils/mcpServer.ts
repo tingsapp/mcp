@@ -1134,9 +1134,9 @@ export function createTingsappMcpServer() {
         return responseText([
           `Fixed moving price: $${priceAmount.toFixed(2)} CAD`,
           '',
-          '☑ This is a fixed price',
-          '☑ You will be charged after the move',
-          '☑ Edit or cancel anytime',
+          '☑ Fixed price for the details provided',
+          '☑ A temporary card hold may apply before your move',
+          '☑ Changes and cancellation fees may apply. Review the [Terms of service](https://tingsapp.com/terms).',
           '',
           'Do you want to continue?'
         ].join('\n'))
