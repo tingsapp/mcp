@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { transform } from 'esbuild'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+
+const require = createRequire(import.meta.url)
+const { code } = await transform(readFileSync(new URL('../server/utils/mcpServer.ts', import.meta.url), 'utf8'), {
+  loader: 'ts', format: 'cjs', platform: 'node', target: 'node20'
+})
+const address = (state = 'BC', country = 'Canada', city = 'Vancouver') => ({
+  street_number: '123', street: 'Main Street', city, state, country, zip: 'V1V 1V1',
+  formatted_address: `123 Main Street, ${city}, ${state}, ${country}`,
+  latitude: 49.2827, longitude: -123.1207
+})
+const floor = { id: 1, name: 'Ground floor', value: 0 }
+const item = { id: 1, code: 'chair', name: 'Chair', qty: 1 }
+const priceInput = () => ({
+  from: address(), to: address(), size: { id: 1, title: 'Small move' },
+  items: [item], destination_items: [item], pickup_floor: floor, destination_floor: floor,
+  moving_date: { date: '2030-01-01', time: { value: '10:00', title: '10 AM' } },
+  distance: 10, duration: 20, stops: []
+})
+const savedQuote = () => ({
+  ...priceInput(), quote_id: 'saved-quote', mover: { price: 120 },
+  stops: [{ address: address(), items: [item], sequence: 1, stair: floor }]
+})
+
+async function harness(t, cachedQuote) {
+  const directory = mkdtempSync(join(tmpdir(), 'tingsapp-mcp-coverage-'))
+  const requests = []
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  if (cachedQuote) {
+    mkdirSync(join(directory, '.data'))
+    writeFileSync(join(directory, '.data/latest-priced-order.json'), JSON.stringify(cachedQuote))
+  }
+  const module = { exports: {} }
+  runInNewContext(code, {
+    module, exports: module.exports, require,
+    process: { cwd: () => directory },
+    useRuntimeConfig: () => ({ tingsappApiBaseUrl: 'https://api.example.test' }),
+    fetch: async (url, options) => {
+      const path = new URL(url).pathname
+      requests.push({ path, body: options.body ? JSON.parse(options.body) : null })
+      const responses = {
+        '/api/calculate-routes': { distance: 10, duration: 20, ordered_points: ['pickup', 'dropoff'] },
+        '/api/services': [{ id: 1, slug: 'small-moves' }],
+        '/api/price': { price: 120 },
+        '/api/order-draft': { draft_id: 'draft-1', path: '/order?draft=draft-1' }
+      }
+      assert.ok(path in responses, `Unexpected API call: ${path}`)
+      return new Response(JSON.stringify(responses[path]), { status: 200 })
+    }
+  })
+  const server = module.exports.createTingsappMcpServer()
+  const client = new Client({ name: 'coverage-tests', version: '1.0.0' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  t.after(async () => { await client.close(); await server.close() })
+  await server.connect(serverTransport)
+  await client.connect(clientTransport)
+  return {
+    requests,
+    call: async (name, args) => {
+      const result = await client.callTool({ name, arguments: args })
+      return result.content.filter(entry => entry.type === 'text').map(entry => entry.text).join('\n')
+    }
+  }
+}
+
+test('routes accept normalized BC/Canada names and BC cities outside the public directory', async t => {
+  const { call, requests } = await harness(t)
+  const result = await call('calculate_moving_route', {
+    pickup: address(' B.C. ', ' ca ', 'Victoria'),
+    dropoff: address(' british   columbia ', ' CANADA ', 'Kelowna'),
+    stops: [address('B C', 'CA', 'Prince George')]
+  })
+  assert.match(result, /get_sizes/)
+  assert.deepEqual(requests.map(request => request.path), ['/api/calculate-routes'])
+})
+
+test('routes and pricing reject non-BC pickups, destinations, and extra stops before API calls', async t => {
+  const { call, requests } = await harness(t)
+  for (const unsupported of [address('ON'), address('AB'), address('BC', 'US'), address(''), address('BC', '')]) {
+    for (const location of ['pickup', 'dropoff', 'stop']) {
+      const route = { pickup: address(), dropoff: address(), stops: [] }
+      const price = priceInput()
+      if (location === 'stop') {
+        route.stops = [unsupported]
+        price.stops = [{ address: unsupported, items: [item], stair: floor }]
+      } else {
+        route[location] = unsupported
+        price[location === 'pickup' ? 'from' : 'to'] = unsupported
+      }
+      assert.match(await call('calculate_moving_route', route), /British Columbia only/)
+      assert.match(await call('get_moving_price', price), /British Columbia only/)
+    }
+  }
+  const ontario = address('ON')
+  assert.match(await call('calculate_moving_route', { pickup: ontario, dropoff: ontario }), /British Columbia only/)
+  assert.match(await call('get_moving_price', { ...priceInput(), from: ontario, to: ontario }), /British Columbia only/)
+  assert.equal(requests.length, 0)
+})
+
+test('tool schemas require an explicit country', async t => {
+  const { call, requests } = await harness(t)
+  const pickup = address()
+  delete pickup.country
+  assert.match(await call('calculate_moving_route', { pickup, dropoff: address() }), /country/)
+  assert.equal(requests.length, 0)
+})
+
+test('valid BC pricing still creates a draft with the destination retained as a stop', async t => {
+  const { call, requests } = await harness(t)
+  assert.match(await call('get_moving_price', priceInput()), /120.00 CAD/)
+  assert.match(await call('create_order_draft', {}), /order\?draft=draft-1/)
+  assert.deepEqual(requests.map(request => request.path), ['/api/services', '/api/price', '/api/order-draft'])
+  assert.equal(requests[2].body.from.state, 'BC')
+  assert.equal(requests[2].body.stops[0].address.state, 'BC')
+})
+
+test('saved quotes cannot bypass coverage checks or omit required route addresses', async t => {
+  const invalidQuotes = [
+    { ...savedQuote(), from: address('ON'), to: address('ON') },
+    { ...savedQuote(), to: address('AB') },
+    { ...savedQuote(), from: address('BC', 'US') },
+    { ...savedQuote(), from: null },
+    { ...savedQuote(), from: { state: 'BC' } },
+    { ...savedQuote(), stops: [{ address: address('ON') }] },
+    { ...savedQuote(), stops: [savedQuote().stops[0], { address: address('BC', 'US') }] },
+    { ...savedQuote(), stops: [{}] },
+    { ...savedQuote(), stops: [null] },
+    { ...savedQuote(), stops: [] },
+    { ...savedQuote(), stops: null }
+  ]
+  for (const [index, quote] of invalidQuotes.entries()) {
+    await t.test(`invalid saved route ${index + 1}`, async t => {
+      const { call, requests } = await harness(t, quote)
+      assert.match(await call('create_order_draft', { quote_id: 'saved-quote' }), /British Columbia only|saved quote is incomplete/)
+      assert.equal(requests.length, 0)
+    })
+  }
+})
+
+test('legacy BC quotes with the destination stored only in stops remain valid', async t => {
+  const quote = savedQuote()
+  delete quote.to
+  const { call, requests } = await harness(t, quote)
+  assert.match(await call('create_order_draft', { quote_id: 'saved-quote' }), /draft is ready/)
+  assert.deepEqual(requests.map(request => request.path), ['/api/order-draft'])
+})

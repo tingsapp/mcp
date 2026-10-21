@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as z from 'zod/v4'
 
-const longDistanceError = 'Currently, we do not support long distance moving. Please select pickup and drop-off locations in the same city or metro area, within our Coverage: https://tingsapp.com/cities'
+const serviceAreaError = 'Bookings are currently available within British Columbia only. Every pickup, drop-off, and additional stop must be in BC, Canada.'
 
 const blockedItems = [
   'pet',
@@ -290,7 +290,7 @@ const addressSchema = z.object({
   city: z.string(),
   state: z.string(),
   zip: z.string().optional().default(''),
-  country: z.string().optional().default('Canada'),
+  country: z.string(),
   formatted_address: z.string(),
   latitude: z.number(),
   longitude: z.number()
@@ -483,48 +483,18 @@ function draftFallbackMessage(draftUrl?: string | null) {
   return `You can continue your order on Tingsapp here: ${draftUrl || 'https://tingsapp.com/order'}`
 }
 
-function normalizeProvince(value: string) {
-  const normalized = value.trim().toLowerCase().replace(/\./g, '')
-  const provinces: Record<string, string> = {
-    bc: 'british columbia',
-    'b c': 'british columbia',
-    'british columbia': 'british columbia',
-    ab: 'alberta',
-    alberta: 'alberta',
-    sk: 'saskatchewan',
-    saskatchewan: 'saskatchewan',
-    mb: 'manitoba',
-    manitoba: 'manitoba',
-    on: 'ontario',
-    ontario: 'ontario',
-    qc: 'quebec',
-    quebec: 'quebec',
-    ns: 'nova scotia',
-    'nova scotia': 'nova scotia',
-    nb: 'new brunswick',
-    'new brunswick': 'new brunswick',
-    nl: 'newfoundland and labrador',
-    'newfoundland and labrador': 'newfoundland and labrador',
-    pe: 'prince edward island',
-    pei: 'prince edward island',
-    'prince edward island': 'prince edward island',
-    yt: 'yukon',
-    yukon: 'yukon',
-    nt: 'northwest territories',
-    'northwest territories': 'northwest territories',
-    nu: 'nunavut',
-    nunavut: 'nunavut'
-  }
-
-  return provinces[normalized] || normalized
+function normalizeServiceAreaValue(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toLowerCase().replace(/\./g, '').replace(/\s+/g, ' ') : ''
 }
 
-function assertSameProvince(addresses: Array<{ state: string }>) {
-  const first = normalizeProvince(addresses[0]?.state || '')
-  const allSame = addresses.every((address) => normalizeProvince(address.state || '') === first)
+function assertBookingServiceArea(addresses: Array<{ state?: unknown; country?: unknown } | null | undefined>) {
+  const allInBC = addresses.length > 0 && addresses.every((address) =>
+    ['bc', 'b c', 'british columbia'].includes(normalizeServiceAreaValue(address?.state))
+    && ['ca', 'canada'].includes(normalizeServiceAreaValue(address?.country))
+  )
 
-  if (!allSame) {
-    throw new Error(longDistanceError)
+  if (!allInBC) {
+    throw new Error(serviceAreaError)
   }
 }
 
@@ -948,7 +918,7 @@ export function createTingsappMcpServer() {
     },
     async ({ pickup, dropoff, stops }) => {
       try {
-        assertSameProvince([pickup, dropoff, ...stops])
+        assertBookingServiceArea([pickup, dropoff, ...stops])
 
         const route = await apiFetch<any>('/api/calculate-routes', {
           method: 'POST',
@@ -1070,6 +1040,7 @@ export function createTingsappMcpServer() {
     },
     async (input) => {
       try {
+        assertBookingServiceArea([input.from, input.to, ...input.stops.map((stop) => stop.address)])
         const services = await apiFetch<unknown[]>('/api/services')
         const service = findServiceForSize(input.size, services as any[])
 
@@ -1077,7 +1048,6 @@ export function createTingsappMcpServer() {
           throw new Error('There is a live Tingsapp API issue.')
         }
 
-        assertSameProvince([input.from, input.to, ...input.stops.map((stop) => stop.address)])
         assertAllowedItems(input.items)
 
         const destinationStop = {
@@ -1194,6 +1164,15 @@ export function createTingsappMcpServer() {
       try {
         const quote = getPricedQuote(quote_id) || latestPricedOrderPayload
         if (!quote) throw new Error('Please calculate the fixed moving price before creating an order draft.')
+
+        if (!Array.isArray(quote.stops) || !quote.stops.length) {
+          throw new Error('The saved quote is incomplete. Please calculate the fixed moving price again.')
+        }
+        assertBookingServiceArea([
+          quote.from,
+          ...(quote.to == null ? [] : [quote.to]),
+          ...quote.stops.map((stop: any) => stop?.address)
+        ])
 
         const draftPayload = { ...quote }
         delete draftPayload.quote_id
