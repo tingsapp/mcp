@@ -65,6 +65,7 @@ async function harness(t, cachedQuote) {
   await client.connect(clientTransport)
   return {
     requests,
+    listTools: () => client.listTools(),
     call: async (name, args) => {
       const result = await client.callTool({ name, arguments: args })
       return result.content.filter(entry => entry.type === 'text').map(entry => entry.text).join('\n')
@@ -152,4 +153,20 @@ test('legacy BC quotes with the destination stored only in stops remain valid', 
   const { call, requests } = await harness(t, quote)
   assert.match(await call('create_order_draft', { quote_id: 'saved-quote' }), /draft is ready/)
   assert.deepEqual(requests.map(request => request.path), ['/api/order-draft'])
+})
+
+test('coverage instructions precede widget and quote start without making booking API calls', async t => {
+  const { call, listTools, requests } = await harness(t)
+  const { tools } = await listTools()
+  for (const name of ['show_moving_widget', 'start_moving_quote']) {
+    const description = tools.find(tool => tool.name === name).description
+    assert.match(description, /Toronto, Ontario/)
+    assert.match(description, /first|comes first/)
+    assert.doesNotMatch(description, /Always call this tool first|Use this before replying to any customer/)
+  }
+  const workflow = await call('start_moving_quote', {})
+  assert.ok(workflow.indexOf('COVERAGE FIRST:') < workflow.indexOf('TOOL ORDER:'))
+  assert.match(workflow, /Do not call moving tools, ask for full addresses, or offer a booking link/)
+  assert.match(workflow, /once per new flow/)
+  assert.equal(requests.length, 0)
 })
