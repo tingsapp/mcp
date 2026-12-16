@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as z from 'zod/v4'
 
@@ -18,60 +19,73 @@ const blockedItems = [
 ]
 
 const movingTemplateUri = 'ui://widget/tingsapp-moving-v4.html'
-const latestQuoteStorePath = join(process.cwd(), '.data', 'latest-priced-order.json')
+const quoteStoreDirectory = join(process.cwd(), '.data', 'quotes')
+const quoteMaxAgeMs = 24 * 60 * 60 * 1000
 const pricedQuoteStore = new Map<string, any>()
 let latestRouteContext: { pickup: any; dropoff: any; stops: any[]; createdAt: number } | null = null
 
-function readLatestPricedOrderPayload() {
-  try {
-    if (!existsSync(latestQuoteStorePath)) return null
-    const raw = readFileSync(latestQuoteStorePath, 'utf8').trim()
-    if (!raw) return null
-    return JSON.parse(raw)
-  } catch {
-    return null
-  }
+// Quotes are stored per ID so one customer's draft can never pick up another customer's quote.
+function quoteStorePath(quoteId: string) {
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(quoteId)) return null
+  return join(quoteStoreDirectory, `${quoteId}.json`)
 }
 
-function writeLatestPricedOrderPayload(payload: any) {
+function isFreshQuote(quote: any) {
+  return Number.isFinite(quote?.priced_at) && Date.now() - quote.priced_at < quoteMaxAgeMs
+}
+
+function writePricedQuote(quote: any) {
+  const filePath = quoteStorePath(quote.quote_id)
+  if (!filePath) return
   try {
-    mkdirSync(join(process.cwd(), '.data'), { recursive: true })
-    writeFileSync(latestQuoteStorePath, JSON.stringify(payload, null, 2), 'utf8')
+    mkdirSync(quoteStoreDirectory, { recursive: true })
+    writeFileSync(filePath, JSON.stringify(quote), 'utf8')
+    for (const file of readdirSync(quoteStoreDirectory)) {
+      const stalePath = join(quoteStoreDirectory, file)
+      if (Date.now() - statSync(stalePath).mtimeMs > quoteMaxAgeMs) unlinkSync(stalePath)
+    }
   } catch {
     // Best-effort persistence only.
   }
 }
 
-let latestPricedOrderPayload: any = readLatestPricedOrderPayload()
-
 function createQuoteId() {
-  return `quote_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`
+  return `quote_${randomUUID()}`
 }
 
 function storePricedQuote(quote: any) {
   if (!quote) return null
-  const quoteId = quote.quote_id || quote.quoteId || createQuoteId()
+  const quoteId = quote.quote_id || createQuoteId()
   const stored = {
     ...quote,
-    quote_id: quoteId
+    quote_id: quoteId,
+    priced_at: quote.priced_at ?? Date.now()
   }
   pricedQuoteStore.set(quoteId, stored)
-  latestPricedOrderPayload = stored
-  writeLatestPricedOrderPayload(stored)
+  writePricedQuote(stored)
   return stored
 }
 
 function getPricedQuote(quoteId?: string | null) {
-  if (quoteId && pricedQuoteStore.has(quoteId)) {
-    return pricedQuoteStore.get(quoteId)
+  if (!quoteId) return null
+
+  let quote = pricedQuoteStore.get(quoteId)
+  if (!quote) {
+    const filePath = quoteStorePath(quoteId)
+    try {
+      if (filePath && existsSync(filePath)) quote = JSON.parse(readFileSync(filePath, 'utf8'))
+    } catch {
+      quote = null
+    }
   }
 
-  const cached = readLatestPricedOrderPayload()
-  if (cached?.quote_id) {
-    pricedQuoteStore.set(cached.quote_id, cached)
+  if (!quote || !isFreshQuote(quote)) {
+    pricedQuoteStore.delete(quoteId)
+    return null
   }
 
-  return cached
+  pricedQuoteStore.set(quoteId, quote)
+  return quote
 }
 
 function parseMaybeJson(value: any) {
@@ -279,7 +293,7 @@ const movingQuoteWorkflow = [
   '11. Ask whether the customer has extra stops. This is optional, but the question is mandatory. Treat the drop-off as stop 1, then append extra stops. Collect the floor/stairs and item quantities for every stop, including the drop-off. Every top-level item quantity must be allocated exactly once across all stops; no stop may be empty, and no quantity may be duplicated or omitted.',
   '12. Before pricing, confirm pickup, drop-off, size, items, both floors, moving date/time, and stops if any. Pass the selected pickup floor as pickup_floor, the drop-off floor as destination_floor, and the items assigned to the drop-off as destination_items to get_moving_price; the tool converts the drop-off address into the first stop. Do not show service, distance, duration, or coordinates.',
   '13. Only after all required fields are complete, call get_moving_price immediately. Do not add any extra explanation, do not claim pricing is unavailable, and do not mention missing internal steps. Show only the fixed-price text returned by the tool and ask: "Do you want to continue?"',
-  '14. If the customer says yes or continue after the fixed price, call create_order_draft. Do not ask for phone verification or payment details in ChatGPT.',
+  '14. If the customer says yes or continue after the fixed price, call create_order_draft with the quote_id returned by get_moving_price. Do not ask for phone verification or payment details in this chat.',
   '15. Show the draft order link returned by create_order_draft and ask the customer to open it on Tingsapp to complete the order.',
   '16. Do not claim that the order is placed until the customer completes it on Tingsapp.'
 ].join('\n')
@@ -1130,17 +1144,26 @@ export function createTingsappMcpServer() {
           mover_id: null,
           give_a_hand: input.give_a_hand ?? null
         }, pricePayload, null, null)
-        latestPricedOrderPayload = storePricedQuote(pricedQuote)
+        const storedQuote = storePricedQuote(pricedQuote)
 
-        return responseText([
-          `Fixed moving price: $${priceAmount.toFixed(2)} CAD`,
-          '',
-          '☑ This is a fixed price',
-          '☑ You will be charged after the move',
-          '☑ Edit or cancel anytime',
-          '',
-          'Do you want to continue?'
-        ].join('\n'))
+        return {
+          ...responseText([
+            `Fixed moving price: $${priceAmount.toFixed(2)} CAD`,
+            '',
+            '☑ This is a fixed price',
+            '☑ You will be charged after the move',
+            '☑ Edit or cancel anytime',
+            '',
+            'Do you want to continue?',
+            '',
+            `quote_id for create_order_draft: ${storedQuote.quote_id}`
+          ].join('\n')),
+          structuredContent: {
+            quote_id: storedQuote.quote_id,
+            price: Number(priceAmount.toFixed(2)),
+            currency: 'CAD'
+          }
+        }
       } catch (error) {
         return responseText(error instanceof Error ? error.message : 'There is a live Tingsapp API issue.')
       }
@@ -1163,8 +1186,11 @@ export function createTingsappMcpServer() {
     },
     async ({ quote_id }) => {
       try {
-        const quote = getPricedQuote(quote_id) || latestPricedOrderPayload
-        if (!quote) throw new Error('Please calculate the fixed moving price before creating an order draft.')
+        if (!quote_id) {
+          throw new Error('Pass the quote_id returned by get_moving_price to create the order draft.')
+        }
+        const quote = getPricedQuote(quote_id)
+        if (!quote) throw new Error('This quote was not found or has expired. Please calculate the fixed moving price again.')
 
         if (!Array.isArray(quote.stops) || !quote.stops.length) {
           throw new Error('The saved quote is incomplete. Please calculate the fixed moving price again.')
@@ -1177,6 +1203,7 @@ export function createTingsappMcpServer() {
 
         const draftPayload = { ...quote }
         delete draftPayload.quote_id
+        delete draftPayload.priced_at
         delete draftPayload.draft_id
         delete draftPayload.draft_url
         delete draftPayload.to
@@ -1188,7 +1215,7 @@ export function createTingsappMcpServer() {
           body: JSON.stringify(draftPayload)
         })
         const draftUrl = tingsappUrl(draft?.path)
-        latestPricedOrderPayload = storePricedQuote({
+        storePricedQuote({
           ...quote,
           draft_id: draft?.draft_id || null,
           draft_url: draftUrl

@@ -27,17 +27,19 @@ const priceInput = () => ({
   distance: 10, duration: 20, stops: []
 })
 const savedQuote = () => ({
-  ...priceInput(), quote_id: 'saved-quote', mover: { price: 120 },
+  ...priceInput(), quote_id: 'saved-quote', priced_at: Date.now(), mover: { price: 120 },
   stops: [{ address: address(), items: [item], sequence: 1, stair: floor }]
 })
+
+const quoteIdFrom = text => text.match(/quote_id for create_order_draft: (\S+)/)[1]
 
 async function harness(t, cachedQuote) {
   const directory = mkdtempSync(join(tmpdir(), 'tingsapp-mcp-coverage-'))
   const requests = []
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   if (cachedQuote) {
-    mkdirSync(join(directory, '.data'))
-    writeFileSync(join(directory, '.data/latest-priced-order.json'), JSON.stringify(cachedQuote))
+    mkdirSync(join(directory, '.data/quotes'), { recursive: true })
+    writeFileSync(join(directory, `.data/quotes/${cachedQuote.quote_id}.json`), JSON.stringify(cachedQuote))
   }
   const module = { exports: {} }
   runInNewContext(code, {
@@ -117,8 +119,9 @@ test('tool schemas require an explicit country', async t => {
 
 test('valid BC pricing still creates a draft with the destination retained as a stop', async t => {
   const { call, requests } = await harness(t)
-  assert.match(await call('get_moving_price', priceInput()), /120.00 CAD/)
-  assert.match(await call('create_order_draft', {}), /order\?draft=draft-1/)
+  const priced = await call('get_moving_price', priceInput())
+  assert.match(priced, /120.00 CAD/)
+  assert.match(await call('create_order_draft', { quote_id: quoteIdFrom(priced) }), /order\?draft=draft-1/)
   assert.deepEqual(requests.map(request => request.path), ['/api/services', '/api/price', '/api/order-draft'])
   assert.equal(requests[2].body.from.state, 'BC')
   assert.equal(requests[2].body.stops[0].address.state, 'BC')
@@ -168,5 +171,22 @@ test('coverage instructions precede widget and quote start without making bookin
   assert.ok(workflow.indexOf('COVERAGE FIRST:') < workflow.indexOf('TOOL ORDER:'))
   assert.match(workflow, /Do not call moving tools, ask for full addresses, or offer a booking link/)
   assert.match(workflow, /once per new flow/)
+  assert.equal(requests.length, 0)
+})
+
+test('drafts use only the quote_id they are given, never another customer quote', async t => {
+  const { call, requests } = await harness(t)
+  const first = await call('get_moving_price', { ...priceInput(), from: address('BC', 'Canada', 'Burnaby') })
+  const second = await call('get_moving_price', { ...priceInput(), from: address('BC', 'Canada', 'Surrey') })
+  assert.notEqual(quoteIdFrom(first), quoteIdFrom(second))
+  assert.match(await call('create_order_draft', { quote_id: quoteIdFrom(first) }), /draft is ready/)
+  assert.equal(requests.at(-1).body.from.city, 'Burnaby')
+})
+
+test('drafts without a known, fresh quote_id make no API call', async t => {
+  const { call, requests } = await harness(t, { ...savedQuote(), priced_at: Date.now() - 25 * 60 * 60 * 1000 })
+  assert.match(await call('create_order_draft', {}), /Pass the quote_id/)
+  assert.match(await call('create_order_draft', { quote_id: 'saved-quote' }), /not found or has expired/)
+  assert.match(await call('create_order_draft', { quote_id: '../../etc/passwd' }), /not found or has expired/)
   assert.equal(requests.length, 0)
 })
