@@ -1,0 +1,12 @@
+{
+  "name": "tingsapp",
+  "version": "0.2.0",
+  "description": "Get upfront fixed CAD quotes for local moves and bulky-item delivery within British Columbia, and continue to checkout on Tingsapp.",
+  "author": {
+    "name": "Tingsapp",
+    "url": "https://tingsapp.com"
+  },
+  "homepage": "https://tingsapp.com",
+  "repository": "https://github.com/tingsapp/mcp",
+  "keywords": ["moving", "delivery", "movers", "british-columbia", "quote"]
+}

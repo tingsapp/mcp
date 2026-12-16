@@ -62,3 +62,17 @@ npm run start
 ## Current Scope
 
 This project uses live Tingsapp API data only when each booking step needs it. The current flow supports route calculation, size selection, item search/custom items, floor selection, fixed-price calculation, and a standalone moving widget for broad moving-intent prompts.
+
+## Claude Plugin
+
+`claude-plugin/` packages this MCP server (`https://mcp.tingsapp.com/mcp`) with a Claude copy of the `tingsapp-booking` skill. The repo root is also a plugin marketplace (`.claude-plugin/marketplace.json`).
+
+Install in Claude Code or the Claude desktop app:
+
+```
+/plugin install tingsapp --marketplace tingsapp/mcp
+```
+
+On claude.ai without plugins, add a custom connector with the URL `https://mcp.tingsapp.com/mcp` instead.
+
+When you edit `skills/tingsapp-booking/SKILL.md`, copy the change to `claude-plugin/skills/tingsapp-booking/SKILL.md` (it differs only in naming Claude instead of ChatGPT).

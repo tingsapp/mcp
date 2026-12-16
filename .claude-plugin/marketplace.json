@@ -1,0 +1,15 @@
+{
+  "name": "tingsapp",
+  "owner": {
+    "name": "Tingsapp",
+    "url": "https://tingsapp.com"
+  },
+  "description": "Tingsapp moving and delivery plugins for Claude.",
+  "plugins": [
+    {
+      "name": "tingsapp",
+      "source": "./claude-plugin",
+      "description": "Get upfront fixed CAD quotes for local moves and bulky-item delivery within British Columbia, and continue to checkout on Tingsapp."
+    }
+  ]
+}
