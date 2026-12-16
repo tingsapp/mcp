@@ -8,5 +8,12 @@
   },
   "homepage": "https://tingsapp.com",
   "repository": "https://github.com/tingsapp/mcp",
-  "keywords": ["moving", "delivery", "movers", "british-columbia", "quote"]
+  "keywords": [
+    "moving",
+    "delivery",
+    "movers",
+    "british-columbia",
+    "quote"
+  ],
+  "license": "MIT"
 }
