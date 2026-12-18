@@ -1145,20 +1145,21 @@ export function createTingsappMcpServer() {
           give_a_hand: input.give_a_hand ?? null
         }, pricePayload, null, null)
         const storedQuote = storePricedQuote(pricedQuote)
+        const priceMessage = [
+          `Fixed moving price: $${priceAmount.toFixed(2)} CAD`,
+          '',
+          '☑ This is a fixed price',
+          '☑ You will be charged after the move',
+          '☑ Edit or cancel anytime',
+          '',
+          'Do you want to continue?'
+        ].join('\n')
 
+        // Some clients show only structuredContent, so it carries the customer wording too.
         return {
-          ...responseText([
-            `Fixed moving price: $${priceAmount.toFixed(2)} CAD`,
-            '',
-            '☑ This is a fixed price',
-            '☑ You will be charged after the move',
-            '☑ Edit or cancel anytime',
-            '',
-            'Do you want to continue?',
-            '',
-            `quote_id for create_order_draft: ${storedQuote.quote_id}`
-          ].join('\n')),
+          ...responseText(`${priceMessage}\n\nquote_id for create_order_draft: ${storedQuote.quote_id}`),
           structuredContent: {
+            message: priceMessage,
             quote_id: storedQuote.quote_id,
             price: Number(priceAmount.toFixed(2)),
             currency: 'CAD'

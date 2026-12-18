@@ -68,6 +68,7 @@ async function harness(t, cachedQuote) {
   return {
     requests,
     listTools: () => client.listTools(),
+    raw: (name, args) => client.callTool({ name, arguments: args }),
     call: async (name, args) => {
       const result = await client.callTool({ name, arguments: args })
       return result.content.filter(entry => entry.type === 'text').map(entry => entry.text).join('\n')
@@ -189,4 +190,11 @@ test('drafts without a known, fresh quote_id make no API call', async t => {
   assert.match(await call('create_order_draft', { quote_id: 'saved-quote' }), /not found or has expired/)
   assert.match(await call('create_order_draft', { quote_id: '../../etc/passwd' }), /not found or has expired/)
   assert.equal(requests.length, 0)
+})
+
+test('price result carries the customer wording in structured content', async t => {
+  const { raw } = await harness(t)
+  const { structuredContent } = await raw('get_moving_price', priceInput())
+  assert.match(structuredContent.message, /Fixed moving price: \$120\.00 CAD[\s\S]*This is a fixed price[\s\S]*Do you want to continue\?/)
+  assert.match(structuredContent.quote_id, /^quote_/)
 })
