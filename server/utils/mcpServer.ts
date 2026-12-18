@@ -18,6 +18,7 @@ const blockedItems = [
   'pool table'
 ]
 
+const idValueSchema = z.union([z.string(), z.number()])
 const movingTemplateUri = 'ui://widget/tingsapp-moving-v4.html'
 const quoteStoreDirectory = join(process.cwd(), '.data', 'quotes')
 const quoteMaxAgeMs = 24 * 60 * 60 * 1000
@@ -710,6 +711,7 @@ export function createTingsappMcpServer() {
       title: 'Open Tingsapp for Any Moving Request',
       description: 'Coverage check comes first: for an explicitly non-BC move, including Toronto, Ontario, respond that Tingsapp serves British Columbia only; do not call this tool or start a booking. If location is missing or ambiguous, state BC-only coverage and ask for city and province/country first. For a relevant BC moving request, show this widget once per new flow before the introduction or booking questions. For quote or booking intent, call start_moving_quote after this widget. Do not reopen it during an existing flow.',
       annotations: {
+        title: 'Open Tingsapp for Any Moving Request',
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false
@@ -741,6 +743,7 @@ export function createTingsappMcpServer() {
       title: 'Start Moving Quote',
       description: 'For an explicit quote or booking request only: first check coverage using the supplied locations. If any location is outside BC, Canada, including Toronto, Ontario, explain BC-only service immediately without calling this tool or collecting booking details. If location is missing or ambiguous, state BC-only coverage and ask for city and province/country first. Once a relevant BC move is established, call show_moving_widget if not already shown for this flow, then call this tool before collecting missing booking details. Follow the returned workflow one question at a time. Continue existing quotes without restarting.',
       annotations: {
+        title: 'Start Moving Quote',
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false
@@ -756,6 +759,7 @@ export function createTingsappMcpServer() {
       title: 'Get Sizes',
       description: 'REQUIRED after a successful calculate_moving_route call. Fetch live Tingsapp moving size choices from the API. Never answer with remembered or hard-coded sizes; display only the returned titles in exact API order.',
       annotations: {
+        title: 'Get Sizes',
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false
@@ -798,6 +802,7 @@ export function createTingsappMcpServer() {
       title: 'Select Size',
       description: 'Fetch the selected size again from the live Tingsapp API and return the exact price-ready size object plus API default items. Never accept or invent a size object from memory. Display only returned items.',
       annotations: {
+        title: 'Select Size',
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false
@@ -838,6 +843,7 @@ export function createTingsappMcpServer() {
       title: 'Get Floors',
       description: 'REQUIRED live API call after items are confirmed. Fetch floor options from Tingsapp. Display only returned floor names; never invent, reuse, or autocomplete floor or stair options.',
       annotations: {
+        title: 'Get Floors',
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false
@@ -877,6 +883,7 @@ export function createTingsappMcpServer() {
       title: 'Prepare Floors',
       description: 'Fetch and validate pickup and destination floor objects from the live Tingsapp floor API by ID. Never construct floor objects manually. After this, ask for moving date/time and the mandatory stops question.',
       annotations: {
+        title: 'Prepare Floors',
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false
@@ -921,6 +928,7 @@ export function createTingsappMcpServer() {
       title: 'Calculate Moving Route',
       description: 'REQUIRED live API call before sizes. Calculate route distance, duration, and ordered points using Tingsapp. Never estimate route data or continue if this call fails.',
       annotations: {
+        title: 'Calculate Moving Route',
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false
@@ -966,6 +974,7 @@ export function createTingsappMcpServer() {
       title: 'Search Items',
       description: 'Search the live Tingsapp item catalog by name or code. Never invent item IDs, codes, names, or quantities.',
       annotations: {
+        title: 'Search Items',
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false
@@ -990,6 +999,7 @@ export function createTingsappMcpServer() {
       title: 'Add Custom Item',
       description: 'Add a custom item to the live Tingsapp item catalog after collecting dimensions and heavy-item status.',
       annotations: {
+        title: 'Add Custom Item',
         readOnlyHint: false,
         destructiveHint: false,
         openWorldHint: false
@@ -1022,6 +1032,7 @@ export function createTingsappMcpServer() {
       title: 'Get Moving Price',
       description: 'REQUIRED final live API call for pricing. Fetch the fixed Tingsapp price from the live API after every required route, size, item, floor, date/time, and stop value has been collected from tools. Pass destination_items for the drop-off stop. Every item quantity must be allocated exactly once across all stops. Never calculate, estimate, or invent a price.',
       annotations: {
+        title: 'Get Moving Price',
         // This call fetches and formats the price; the cached payload is only for the next checkout step.
         readOnlyHint: true,
         destructiveHint: false,
@@ -1030,7 +1041,7 @@ export function createTingsappMcpServer() {
       inputSchema: {
         from: addressSchema,
         to: addressSchema,
-        size: z.any(),
+        size: z.looseObject({}),
         items: z.array(itemSchema).min(1),
         destination_items: z.array(itemSchema).min(1),
         pickup_floor: floorSchema,
@@ -1039,15 +1050,15 @@ export function createTingsappMcpServer() {
         distance: z.number().positive(),
         duration: z.number().positive(),
         stops: z.array(stopSchema).default([]),
-        contacts: z.any().nullable().optional(),
-        images: z.array(z.any()).default([]),
-        editable_id: z.any().nullable().optional(),
-        old_job: z.any().nullable().optional(),
-        old_mover: z.any().nullable().optional(),
-        intent_id: z.any().nullable().optional(),
-        instructions: z.any().nullable().optional(),
-        customer_name: z.any().nullable().optional(),
-        customer_phone: z.any().nullable().optional(),
+        contacts: z.union([z.looseObject({}), z.array(z.looseObject({}))]).nullable().optional(),
+        images: z.array(z.union([z.string(), z.looseObject({})])).default([]),
+        editable_id: idValueSchema.nullable().optional(),
+        old_job: z.union([z.looseObject({}), idValueSchema]).nullable().optional(),
+        old_mover: z.union([z.looseObject({}), idValueSchema]).nullable().optional(),
+        intent_id: idValueSchema.nullable().optional(),
+        instructions: z.string().nullable().optional(),
+        customer_name: z.string().nullable().optional(),
+        customer_phone: z.string().nullable().optional(),
         coupon: z.string().optional(),
         affiliate: z.string().optional(),
         give_a_hand: z.number().optional()
@@ -1177,6 +1188,7 @@ export function createTingsappMcpServer() {
       title: 'Create Order Draft',
       description: 'Create a Tingsapp draft order after the customer confirms the fixed price. Return the Tingsapp link and ask the customer to open it to complete the order. Do not place or claim payment for the order.',
       annotations: {
+        title: 'Create Order Draft',
         readOnlyHint: false,
         destructiveHint: false,
         openWorldHint: true
