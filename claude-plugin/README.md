@@ -16,7 +16,7 @@ Claude asks for the details one at a time (pickup and drop-off addresses, move s
 
 ## What's included
 
-- **Tingsapp connector**: the remote MCP server at `https://mcp.tingsapp.com/mcp` (no sign-in required).
+- **Tingsapp connector**: the remote MCP server at `https://mcp.tingsapp.com/claude/mcp` (no sign-in required).
 - **`tingsapp-booking` skill**: guides Claude through the quote steps, keeps it to BC-only moves, and keeps it from estimating prices or inventing data.
 
 ## Data and privacy

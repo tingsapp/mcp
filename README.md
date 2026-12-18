@@ -65,7 +65,7 @@ This project uses live Tingsapp API data only when each booking step needs it. T
 
 ## Claude Plugin
 
-`claude-plugin/` packages this MCP server (`https://mcp.tingsapp.com/mcp`) with a Claude copy of the `tingsapp-booking` skill. The repo root is also a plugin marketplace (`.claude-plugin/marketplace.json`).
+`claude-plugin/` packages this MCP server (`https://mcp.tingsapp.com/claude/mcp`, the same tools with plain descriptions for the Claude Directory) with a Claude copy of the `tingsapp-booking` skill. The repo root is also a plugin marketplace (`.claude-plugin/marketplace.json`).
 
 Install in Claude Code or the Claude desktop app:
 
@@ -73,6 +73,6 @@ Install in Claude Code or the Claude desktop app:
 /plugin install tingsapp --marketplace tingsapp/mcp
 ```
 
-On claude.ai without plugins, add a custom connector with the URL `https://mcp.tingsapp.com/mcp` instead.
+On claude.ai without plugins, add a custom connector with the URL `https://mcp.tingsapp.com/claude/mcp` instead.
 
 When you edit `skills/tingsapp-booking/SKILL.md`, copy the change to `claude-plugin/skills/tingsapp-booking/SKILL.md` (it differs only in naming Claude instead of ChatGPT).

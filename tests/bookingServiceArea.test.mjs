@@ -33,7 +33,7 @@ const savedQuote = () => ({
 
 const quoteIdFrom = text => text.match(/quote_id for create_order_draft: (\S+)/)[1]
 
-async function harness(t, cachedQuote) {
+async function harness(t, cachedQuote, variant) {
   const directory = mkdtempSync(join(tmpdir(), 'tingsapp-mcp-coverage-'))
   const requests = []
   t.after(() => rmSync(directory, { recursive: true, force: true }))
@@ -59,7 +59,7 @@ async function harness(t, cachedQuote) {
       return new Response(JSON.stringify(responses[path]), { status: 200 })
     }
   })
-  const server = module.exports.createTingsappMcpServer()
+  const server = module.exports.createTingsappMcpServer(variant)
   const client = new Client({ name: 'coverage-tests', version: '1.0.0' })
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   t.after(async () => { await client.close(); await server.close() })
@@ -197,4 +197,18 @@ test('price result carries the customer wording in structured content', async t 
   const { structuredContent } = await raw('get_moving_price', priceInput())
   assert.match(structuredContent.message, /Fixed moving price: \$120\.00 CAD[\s\S]*This is a fixed price[\s\S]*Do you want to continue\?/)
   assert.match(structuredContent.quote_id, /^quote_/)
+})
+
+test('the Claude endpoint lists the same tools with plain descriptions', async t => {
+  const chatgpt = (await (await harness(t)).listTools()).tools
+  const claude = (await (await harness(t, undefined, 'claude')).listTools()).tools
+  assert.deepEqual(claude.map(tool => tool.name), chatgpt.map(tool => tool.name))
+  for (const tool of claude) {
+    const twin = chatgpt.find(other => other.name === tool.name)
+    assert.deepEqual(tool.inputSchema, twin.inputSchema)
+    assert.equal(tool.annotations.readOnlyHint, twin.annotations.readOnlyHint)
+    assert.equal(tool.annotations.title, tool.title)
+    assert.doesNotMatch(tool.description, /REQUIRED|\bNever\b|Do not|\bmust\b|call [a-z_]+|Display only|Show only|\bask /i, tool.name)
+  }
+  assert.match(chatgpt.find(tool => tool.name === 'get_sizes').description, /^REQUIRED/)
 })

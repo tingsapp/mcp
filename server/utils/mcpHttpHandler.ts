@@ -1,6 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { sendWebResponse, setHeader, toWebRequest } from 'h3'
-import { createTingsappMcpServer } from './mcpServer'
+import { createTingsappMcpServer, type McpVariant } from './mcpServer'
 
 export const mcpCorsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -32,7 +32,7 @@ export function jsonRpcError(status: number, message: string) {
   })
 }
 
-export async function handleMcpPost(event: any) {
+export async function handleMcpPost(event: any, variant: McpVariant = 'chatgpt') {
   setMcpCorsHeaders(event)
 
   const config = useRuntimeConfig()
@@ -51,7 +51,7 @@ export async function handleMcpPost(event: any) {
     sessionIdGenerator: undefined,
     enableJsonResponse: true
   })
-  const server = createTingsappMcpServer()
+  const server = createTingsappMcpServer(variant)
 
   try {
     await server.connect(transport)

@@ -2,7 +2,7 @@
   "mcpServers": {
     "tingsapp": {
       "type": "http",
-      "url": "https://mcp.tingsapp.com/mcp"
+      "url": "https://mcp.tingsapp.com/claude/mcp"
     }
   }
 }

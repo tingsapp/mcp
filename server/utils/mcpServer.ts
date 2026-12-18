@@ -674,11 +674,70 @@ function outfitFontFaceCss() {
   }).join('\n')
 }
 
-export function createTingsappMcpServer() {
+// Plain descriptions for Claude: the Claude Directory does not allow tool descriptions that
+// direct the model, so the workflow lives in the Claude plugin's tingsapp-booking skill instead.
+const claudeToolText: Record<string, { title: string; description: string }> = {
+  show_moving_widget: {
+    title: 'Tingsapp Moving Widget',
+    description: 'Shows the Tingsapp moving widget: an introduction card for local moving and delivery in British Columbia, Canada, with a link to book on tingsapp.com. Takes no input.'
+  },
+  start_moving_quote: {
+    title: 'Start Moving Quote',
+    description: "Returns Tingsapp's step-by-step checklist for a moving quote: pickup and drop-off addresses, move size, items, floors, date and time, and extra stops. Tingsapp serves moves within British Columbia, Canada only."
+  },
+  calculate_moving_route: {
+    title: 'Calculate Moving Route',
+    description: 'Calculates driving distance, duration and stop order for a pickup, a drop-off and optional extra stops within British Columbia, Canada. Each address needs street, city, province, postal code, country and coordinates.'
+  },
+  get_sizes: {
+    title: 'Get Sizes',
+    description: "Lists Tingsapp's current move sizes, such as Small move, Studio or 1 bedroom, in display order. Available once a route has been calculated."
+  },
+  select_size: {
+    title: 'Select Size',
+    description: 'Returns the price-ready details of one move size by ID, including its default item inventory.'
+  },
+  search_items: {
+    title: 'Search Items',
+    description: 'Searches the Tingsapp item catalog by name or code and returns matching items with their IDs, codes and dimensions.'
+  },
+  add_custom_item: {
+    title: 'Add Custom Item',
+    description: 'Adds an item that is not in the catalog to the Tingsapp item catalog, from its name, its dimensions in inches and whether it is heavy or difficult to handle. Returns the new item.'
+  },
+  get_floors: {
+    title: 'Get Floors',
+    description: 'Lists the floor and stair options Tingsapp uses for pickup and drop-off locations.'
+  },
+  prepare_floors: {
+    title: 'Prepare Floors',
+    description: 'Returns validated pickup and drop-off floor details for two floor IDs from the floor options.'
+  },
+  get_moving_price: {
+    title: 'Get Moving Price',
+    description: "Returns Tingsapp's fixed price in CAD for a move, from the route, move size, items, floors, date and time, and extra stops, with each item quantity assigned to exactly one stop. The result includes a quote_id for creating a draft order."
+  },
+  create_order_draft: {
+    title: 'Create Order Draft',
+    description: 'Creates a Tingsapp draft order from a priced quote (quote_id) and returns a tingsapp.com link where the customer reviews and completes the order. It does not place the order or take payment.'
+  }
+}
+
+export type McpVariant = 'chatgpt' | 'claude'
+
+export function createTingsappMcpServer(variant: McpVariant = 'chatgpt') {
   const server = new McpServer({
     name: 'tingsapp-mcp-server',
     version: '0.2.0'
   })
+
+  if (variant === 'claude') {
+    const registerTool = server.registerTool.bind(server) as (...args: any[]) => any
+    ;(server as any).registerTool = (name: string, config: any, callback: any) => {
+      const text = claudeToolText[name]
+      return registerTool(name, text ? { ...config, ...text, annotations: { ...config.annotations, title: text.title } } : config, callback)
+    }
+  }
 
   server.registerResource(
     'tingsapp-moving-widget',
